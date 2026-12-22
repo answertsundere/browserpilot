@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax check JS
+        run: |
+          for f in extension/*.js; do
+            node --check "$f"
+          done
+      - name: Syntax check Python
+        run: python -c "import ast,pathlib;[ast.parse(p.read_text('utf-8')) for p in [pathlib.Path('server/ext_api.py'), pathlib.Path('server/standalone.py'), pathlib.Path('server/artifact_studio.py'), pathlib.Path('server/hub_studio.py'), pathlib.Path('evolve/distill.py'), pathlib.Path('build.py')]]"
+      - name: Build & zero-leak audit
+        run: python build.py
+      - name: Unit & server tests
+        run: python tests/test_suite.py --no-browser

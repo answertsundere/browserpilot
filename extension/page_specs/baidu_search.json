@@ -1,0 +1,17 @@
+{
+  "id": "baidu_search",
+  "label": "百度搜索结果",
+  "urlPattern": "baidu\\.com/s\\?",
+  "phase": "0.8.0",
+  "kind": "links",
+  "actions": ["ExportCsv"],
+  "extract": { "selector": "#content_left h3 a, #content_left .result h3 a" },
+  "columns": [
+    { "key": "title", "title": "标题" },
+    { "key": "url", "title": "链接" }
+  ],
+  "hideSelectors": [],
+  "network": [
+    { "match": "baidu\\.com/s\\?", "label": "百度搜索页", "fields": [] }
+  ]
+}

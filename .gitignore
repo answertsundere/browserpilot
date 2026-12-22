@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets & local config
+.env
+*.env.local
+server/browserpilot_config.json
+
+# Logs, traces & build outputs
+logs/
+dist/
+evolve/patterns.json
+evolve/issues.jsonl
+evolve/sops.json
+
+# Test artifacts
+tests/_profile*
+tests/artifacts/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>BrowserPilot · 设置</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font: var(--fs-2)/1.58 var(--font-sans);
+    margin: 0;
+    -webkit-font-smoothing: antialiased;
+    transition: background-color .22s ease, color .22s ease;
+  }
+  .shell {
+    max-width: 1000px;
+    margin: 0 auto;
+    padding: 28px 24px 72px;
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: 28px;
+    align-items: start;
+  }
+  /* ── Left Sticky Sidebar ─────────────────────────────── */
+  aside.nav-col {
+    position: sticky;
+    top: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 6px;
+  }
+  .logo-mark {
+    width: 30px; height: 30px; border-radius: 10px;
+    background: var(--accent-soft); color: var(--accent);
+    display: grid; place-items: center; flex: none;
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .brand h1 { font-family: var(--font-display); font-size: 16px; line-height: 1.2; font-weight: 600; margin: 0; }
+  .brand-sub { font-size: 11px; color: var(--text-tertiary); margin-top: 2px; font-family: var(--font-mono); }
+  nav.side-nav { display: flex; flex-direction: column; gap: 2px; }
+  nav.side-nav a {
+    display: flex; align-items: center; gap: 9px;
+    height: 34px; padding: 0 10px;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    text-decoration: none;
+    font: 500 13px/1 var(--font-sans);
+    transition: background .14s, color .14s;
+  }
+  nav.side-nav a:hover { background: var(--bg-surface); color: var(--text-primary); }
+  nav.side-nav a.active { background: var(--accent-soft); color: var(--accent); }
+  .cid-box {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+  .cid-box code { display: block; margin-top: 3px; color: var(--text-secondary); font-family: var(--font-mono); background: transparent; border: 0; padding: 0; word-break: break-all; }
+
+  /* ── Right Main Column ───────────────────────────────── */
+  main.content { display: flex; flex-direction: column; gap: 16px; min-width: 0; max-width: 720px; }
+  section.card {
+    scroll-margin-top: 24px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    background: var(--bg-elevated);
+    padding: 20px 22px 22px;
+    box-shadow: var(--shadow-sm);
+  }
+  h2 {
+    font-family: var(--font-display);
+    font-size: 16px; line-height: 1.3; font-weight: 600;
+    margin: 0 0 14px;
+    color: var(--text-primary);
+    display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  h2 .hint { font-family: var(--font-sans); font-size: 12px; font-weight: 400; color: var(--text-tertiary); }
+
+  /* ── Theme Preview Cards ─────────────────────────────── */
+  .theme-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+  .t-card {
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 12px; text-align: left;
+    border-radius: var(--radius-md);
+    border: 1.5px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    cursor: pointer;
+    transition: border-color .16s, box-shadow .16s, transform .14s var(--ease-spring);
+  }
+  .t-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+  .t-card.active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); background: var(--bg-elevated); }
+  .t-preview { height: 58px; border-radius: 9px; overflow: hidden; border: 1px solid rgba(128,128,128,.2); display: grid; grid-template-columns: 1fr 1fr; }
+  .t-preview .half { padding: 8px; display: flex; flex-direction: column; justify-content: space-between; }
+  .t-preview .bar { height: 7px; border-radius: 99px; width: 65%; }
+  .t-preview .dot { width: 12px; height: 12px; border-radius: 50%; }
+  .t-card.claude .half.l { background: #faf9f5; }
+  .t-card.claude .half.l .bar { background: rgba(31,30,28,.16); }
+  .t-card.claude .half.l .dot { background: #c96442; }
+  .t-card.claude .half.d { background: #1c1b18; }
+  .t-card.claude .half.d .bar { background: rgba(242,239,233,.20); }
+  .t-card.claude .half.d .dot { background: #da7756; }
+  .t-card.apple .half.l { background: #fbfbfd; }
+  .t-card.apple .half.l .bar { background: rgba(29,29,31,.15); }
+  .t-card.apple .half.l .dot { background: #0071e3; }
+  .t-card.apple .half.d { background: #111214; }
+  .t-card.apple .half.d .bar { background: rgba(245,245,247,.20); }
+  .t-card.apple .half.d .dot { background: #2997ff; }
+  .t-title { font-weight: 600; font-size: 13px; }
+  .t-desc { font-size: 11.5px; color: var(--text-tertiary); font-weight: 400; }
+
+  .seg-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .seg-lbl { font-size: 13px; color: var(--text-secondary); font-weight: 500; }
+  .seg { display: inline-grid; grid-template-columns: repeat(3, 1fr); gap: 3px; padding: 3px; border-radius: var(--radius-sm); background: var(--bg-surface); border: 1px solid var(--border-subtle); }
+  .seg-b {
+    height: 28px; padding: 0 14px; border: 0; border-radius: 6px;
+    background: transparent; color: var(--text-secondary);
+    font: 500 12px/1 var(--font-sans); cursor: pointer;
+    transition: background .14s, color .14s, box-shadow .14s;
+  }
+  .seg-b.active { background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--shadow-xs); }
+
+  /* ── Form Controls ───────────────────────────────────── */
+  label { display: block; font-size: 12px; font-weight: 500; color: var(--text-secondary); margin: 12px 0 5px; }
+  label:first-of-type { margin-top: 0; }
+  input[type=text], input[type=password] {
+    width: 100%; height: 36px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 0 11px;
+    font: 13px var(--font-sans);
+    color: var(--text-primary);
+    background: var(--bg-canvas);
+    transition: border-color .14s, box-shadow .14s;
+  }
+  input::placeholder { color: var(--text-tertiary); }
+  input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); background: var(--bg-elevated); }
+  .acct-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  .acct-check { display: flex !important; align-items: center; gap: 8px; margin: 2px 0 14px !important; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--bg-surface); border: 1px solid var(--border-subtle); cursor: pointer; }
+  .acct-check input { width: auto; height: auto; margin: 0; accent-color: var(--accent); }
+  .acct-table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 12px; }
+  .acct-table th, .acct-table td { border-bottom: 1px solid var(--border-subtle); padding: 9px 8px; text-align: left; vertical-align: middle; }
+  .acct-table th { color: var(--text-tertiary); font-weight: 600; background: var(--bg-surface); }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
+  .row .msg { font-size: 12px; color: var(--text-tertiary); }
+  button.btn, .row > button:not(.ghost) {
+    height: 32px; padding: 0 16px; border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--accent); color: var(--accent-fg);
+    cursor: pointer; font: 600 12.5px/1 var(--font-sans);
+    transition: background .14s, transform .1s;
+  }
+  button.btn:hover, .row > button:not(.ghost):hover { background: var(--accent-hover); }
+  button.ghost {
+    height: 32px; padding: 0 14px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    cursor: pointer; font: 500 12.5px/1 var(--font-sans);
+    transition: background .14s, color .14s, border-color .14s;
+  }
+  button.ghost:hover { background: var(--bg-surface); color: var(--text-primary); border-color: var(--text-tertiary); }
+  button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  pre { background: var(--bg-surface); border: 1px solid var(--border-subtle); padding: 12px; border-radius: var(--radius-sm); font: 11.5px/1.5 var(--font-mono); overflow: auto; max-height: 280px; white-space: pre-wrap; margin: 12px 0 0; }
+  .ok { color: var(--ok); } .err { color: var(--err); }
+  ul { padding-left: 18px; margin: 0; }
+  li { margin: 6px 0; line-height: 1.58; color: var(--text-secondary); }
+  li b, li strong { color: var(--text-primary); font-weight: 600; }
+  code { background: var(--bg-surface); border: 1px solid var(--border-subtle); padding: 1px 5px; border-radius: 5px; font: 11.5px var(--font-mono); color: var(--text-secondary); }
+  .kv { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 12px; font-size: 12px; color: var(--text-secondary); }
+  .kv span { display: inline-flex; gap: 6px; align-items: baseline; }
+  .kv .k { color: var(--text-tertiary); }
+  #st { display: none; }
+  footer { margin-top: 8px; font-size: 11.5px; color: var(--text-tertiary); text-align: center; }
+
+  @media (max-width: 780px) {
+    .shell { grid-template-columns: 1fr; padding: 16px 14px 48px; gap: 16px; }
+    aside.nav-col { position: static; }
+    nav.side-nav { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
+    nav.side-nav a { white-space: nowrap; }
+    .acct-grid, .theme-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="nav-col">
+    <div class="brand">
+      <span class="logo-mark" aria-hidden="true">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5L14.4 9.6L21.5 12L14.4 14.4L12 21.5L9.6 14.4L2.5 12L9.6 9.6L12 2.5Z"/></svg>
+      </span>
+      <div>
+        <h1 id="opt-brand">BrowserPilot</h1>
+        <div class="brand-sub">v<span id="ver"></span></div>
+      </div>
+    </div>
+    <nav class="side-nav" aria-label="设置导航">
+      <a href="#theme-card" class="active">外观与主题</a>
+      <a href="#conn-card">看板与身份</a>
+      <a href="#safety-card">安全护栏</a>
+      <a href="#acct-card">站点账号库</a>
+      <a href="#fleet-card">蜂群终端</a>
+      <a href="#cap-card">能力与诊断</a>
+      <a href="#upd-card">版本与更新</a>
+    </nav>
+    <div class="cid-box">
+      本机设备标识
+      <code id="cid"></code>
+    </div>
+  </aside>
+
+  <main class="content">
+    <section class="card" id="theme-card">
+      <h2>外观与主题<span class="hint">侧栏与设置页实时同步</span></h2>
+      <div class="theme-grid">
+        <button type="button" class="t-card claude" data-opt-theme="claude">
+          <div class="t-preview" aria-hidden="true">
+            <div class="half l"><span class="dot"></span><span class="bar"></span></div>
+            <div class="half d"><span class="dot"></span><span class="bar"></span></div>
+          </div>
+          <span class="t-title">Claude 暖雅编辑风</span>
+          <span class="t-desc">暖纸白 / 陶土点缀 / 衬线标题，久看不累</span>
+        </button>
+        <button type="button" class="t-card apple" data-opt-theme="apple">
+          <div class="t-preview" aria-hidden="true">
+            <div class="half l"><span class="dot"></span><span class="bar"></span></div>
+            <div class="half d"><span class="dot"></span><span class="bar"></span></div>
+          </div>
+          <span class="t-title">Apple 极简科技风</span>
+          <span class="t-desc">冷白毛玻璃 / 克制蓝 / 无衬线精致排版</span>
+        </button>
+      </div>
+      <div class="seg-row">
+        <span class="seg-lbl">明暗模式</span>
+        <div class="seg" role="group" aria-label="明暗模式">
+          <button type="button" class="seg-b" data-opt-scheme="auto">跟随系统</button>
+          <button type="button" class="seg-b" data-opt-scheme="light">浅色</button>
+          <button type="button" class="seg-b" data-opt-scheme="dark">深色</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="conn-card">
+      <h2>看板连接与身份<span class="hint">内网后端网关与团队署名</span></h2>
+      <label for="dash">看板地址（运营看板 / 插件后端）</label>
+      <input type="text" id="dash" placeholder="http://127.0.0.1:8765">
+      <label for="token">访问令牌（看板未开启鉴权时留空）</label>
+      <input type="text" id="token" placeholder="留空">
+      <label for="operator">操作人名称（选填，用于团队问题回传与共享流程署名）</label>
+      <input type="text" id="operator" placeholder="如：张三 / 运营A（留空则使用本机标识）">
+      <div class="row"><button id="save">保存</button><button class="ghost" id="test">测试连接</button><button class="ghost" id="open">打开看板</button><span id="tres" class="msg"></span></div>
+    </section>
+
+    <section class="card" id="safety-card">
+      <h2>安全护栏与只读域名<span class="hint">侧栏左下角护盾胶囊实时同步</span></h2>
+      <div class="seg-row" style="margin-bottom:12px">
+        <span class="seg-lbl">默认执行权限</span>
+        <div class="seg" role="group" aria-label="安全护栏模式">
+          <button type="button" class="seg-b" data-opt-safety="auto">全自动</button>
+          <button type="button" class="seg-b" data-opt-safety="confirm">需确认</button>
+          <button type="button" class="seg-b" data-opt-safety="readonly">只读</button>
+        </div>
+      </div>
+      <label for="readonly-domains">锁定只读保护域名（逗号或换行分隔，命中域名时强制拦截点击/输入/登录/脚本）</label>
+      <textarea id="readonly-domains" rows="3" placeholder="例如：erp.company.com, bank.example.com" style="width:100%;border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:8px 11px;font:12.5px/1.5 var(--font-mono);color:var(--text-primary);background:var(--bg-canvas);resize:vertical"></textarea>
+      <div class="row"><button id="safety-save">保存安全策略</button><span id="safety-msg" class="msg"></span></div>
+    </section>
+
+    <section class="card" id="acct-card">
+      <h2>站点账号管理<span class="hint">仅存本机浏览器 · 自动登录</span></h2>
+      <label class="acct-check"><input type="checkbox" id="acct-allow" checked><span>允许 AI 在登录页自动填写密码并登录（验证码、滑块、扫码仍由你手动完成）</span></label>
+      <div class="acct-grid">
+        <div>
+          <label for="acct-label">名称</label>
+          <input type="text" id="acct-label" placeholder="如：管理后台 · 主账号">
+        </div>
+        <div>
+          <label for="acct-domains">域名（多个逗号分隔）</label>
+          <input type="text" id="acct-domains" placeholder="app.example.com, login.example.com">
+        </div>
+        <div>
+          <label for="acct-user">登录账号</label>
+          <input type="text" id="acct-user" placeholder="用户名 / 手机号 / 邮箱">
+        </div>
+        <div>
+          <label for="acct-pass">登录密码</label>
+          <input type="password" id="acct-pass" placeholder="仅存本机 chrome.storage.local">
+        </div>
+      </div>
+      <label for="acct-note">备注（可选）</label>
+      <input type="text" id="acct-note" placeholder="如：主账号 / 运营测试号">
+      <div class="row"><button id="acct-save">保存账号</button><button class="ghost" id="acct-cancel" hidden>取消编辑</button><span id="acct-msg" class="msg"></span></div>
+      <table class="acct-table" id="acct-table" aria-label="已保存站点账号">
+        <thead><tr><th>名称</th><th>域名</th><th>账号</th><th>备注</th><th>操作</th></tr></thead>
+        <tbody id="acct-tbody"></tbody>
+      </table>
+      <div id="acct-empty" class="msg" style="margin-top:10px">暂未保存任何站点账号</div>
+    </section>
+
+    <section class="card" id="fleet-card">
+      <h2>蜂群终端<span class="hint">插件 ↔ companion ↔ 监控墙</span></h2>
+      <label for="fleet-companion">companion 地址（本机）</label>
+      <input type="text" id="fleet-companion" placeholder="http://127.0.0.1:8788">
+      <label for="fleet-token">终端令牌（companion.json 里的 token）</label>
+      <input type="text" id="fleet-token" placeholder="留空 = 不连接">
+      <div class="acct-grid">
+        <div>
+          <label for="fleet-profile">终端身份 profileId</label>
+          <input type="text" id="fleet-profile" placeholder="worker-01/profile-a">
+        </div>
+        <div>
+          <label for="fleet-platform">平台</label>
+          <input type="text" id="fleet-platform" placeholder="web">
+        </div>
+      </div>
+      <label for="fleet-account">账号备注（可选）</label>
+      <input type="text" id="fleet-account" placeholder="账号备注">
+      <div class="row"><button id="fleet-save">保存并启动</button><button class="ghost" id="fleet-stop">停止</button><button class="ghost" id="fleet-status">状态</button><span id="fleet-msg" class="msg"></span></div>
+    </section>
+
+    <section class="card" id="cap-card">
+      <h2>这台电脑能做什么<span class="hint">无需再授权</span></h2>
+      <ul id="cap-list">
+        <li><b>可视化浏览器接管</b>：AI 可打开多标签页、读取、点击、输入、结构化抽表；操作时有边缘棱镜微光、纯矢量光标、HUD 锁定框与可交互急停灵动岛。</li>
+        <li><b>通用 API Sense</b>：零额外请求被动捕获页面 JSON/JSONP 接口摘要并自动脱敏，支持直接读取。</li>
+        <li><b>隐私边界</b>：站点账号密码仅保存在本机 <code>chrome.storage.local</code>，不会进入快照、轨迹或服务端日志。</li>
+      </ul>
+      <div class="row"><button class="ghost" id="check">检查扩展与服务状态</button></div>
+      <pre id="st" style="display:none"></pre>
+    </section>
+
+    <section class="card" id="upd-card">
+      <h2>版本与自动更新</h2>
+      <div class="kv">
+        <span><span class="k">当前版本</span><code id="ver2"></code></span>
+        <span><span class="k">看板最新</span><code id="latest">—</code></span>
+        <span id="updres"></span>
+      </div>
+      <ul>
+        <li>扩展安装后每 6 小时及打开浏览器时自动比对版本，有新版会在侧栏顶部出现提示条，一键升级。</li>
+        <li>首次更新需选择一次插件安装目录（<code>chrome://extensions</code> 卡片显示的路径），之后免选。</li>
+        <li>更新包经 SHA-256 校验，写入后自动重载扩展。</li>
+      </ul>
+      <div class="row"><button id="upd-check">立即检查更新</button><button class="ghost" id="upd-dir">选择安装目录</button><span id="upd-msg" class="msg"></span></div>
+    </section>
+
+    <footer id="opt-footer">BrowserPilot · Dual-Theme Flagship UI</footer>
+  </main>
+</div>
+<script src="runtime_config.js"></script>
+<script src="profile.js"></script>
+<script src="options.js"></script>
+</body>
+</html>

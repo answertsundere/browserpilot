@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "BrowserPilot",
+  "version": "0.29.0",
+  "description": "Open-source general-purpose AI Browser Copilot: streaming thinking, dual-theme flagship UI (Claude Warm & Apple Crisp), visual takeover with pure-vector cursor & Dynamic Island, zero-request API Sense, structured extraction, 3-tier safety guardrails, passive record mode, and local workflow cards.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "sidePanel",
+    "scripting",
+    "storage",
+    "tabs",
+    "tabGroups",
+    "cookies",
+    "alarms",
+    "offscreen",
+    "debugger"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "api_sense.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "BrowserPilot — Open AI Side Panel"
+  },
+  "options_ui": {
+    "open_in_tab": true,
+    "page": "options.html"
+  }
+}
