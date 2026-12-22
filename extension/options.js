@@ -3,7 +3,7 @@
   const $ = (s) => document.querySelector(s);
   const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false };
   const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "BrowserPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:18765" };
-  const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "" };
+  const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "", inputBackend: "auto", stealthDomainsExtra: "", hardCooldownMin: 20, quotaPerMin: 180, cdpIdleSec: 25, sycmExtremeStealth: false };
   const THEME = window.__agentTheme;
 
   document.title = (PROFILE.brandFull || PROFILE.brandName || "BrowserPilot") + " · 设置";
@@ -57,7 +57,59 @@
     $("#dash").value = s.dash; $("#token").value = s.token; $("#operator").value = s.operatorName || ""; $("#cid").textContent = s.clientId || "(首次运行时生成)";
     syncSafetyUI(s.safetyMode || "auto");
     if ($("#readonly-domains")) $("#readonly-domains").value = s.readonlyDomains || "";
+    if ($("#input-backend")) {
+      $("#input-backend").value = s.inputBackend || "auto";
+      $("#stealth-domains-extra").value = Array.isArray(s.stealthDomainsExtra) ? s.stealthDomainsExtra.join(", ") : (s.stealthDomainsExtra || "");
+      $("#hard-cooldown-min").value = s.hardCooldownMin || 20;
+      $("#quota-per-min").value = s.quotaPerMin || 180;
+      $("#cdp-idle-sec").value = s.cdpIdleSec || 25;
+      $("#sycm-extreme-stealth").checked = !!s.sycmExtremeStealth;
+      if (RC.enableSycm) $("#exec-sycm-box").style.display = "";
+    }
   });
+
+
+  // ---- v0.31.0 执行引擎与隐身设置（写 chrome.storage.local，SW storage.onChanged 实时生效）
+  if ($("#exec-save")) {
+    const renderCdList = async () => {
+      try {
+        const r = await chrome.runtime.sendMessage({ type: "getCooldowns" });
+        const list = (r && r.cooldowns) || [];
+        const box = $("#exec-cooldowns");
+        box.innerHTML = "";
+        if (!list.length) { box.textContent = "当前没有处于冷却锁定中的站点（运行正常）。"; return; }
+        list.forEach((c) => {
+          const line = document.createElement("div");
+          line.style.cssText = "display:flex;gap:8px;align-items:center;justify-content:space-between;padding:5px 8px;border:1px solid rgba(220,38,38,.25);border-radius:8px;margin-bottom:4px;background:rgba(254,242,242,.5)";
+          const t = document.createElement("span");
+          const leftMin = Math.max(1, Math.ceil((Number(c.cooldown_sec || 0)) / 60));
+          t.textContent = c.host + " · 剩余约 " + leftMin + " 分钟（" + (c.reason || "硬风控") + "）";
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "ghost"; b.style.cssText = "padding:2px 8px;font-size:11px";
+          b.textContent = "解除";
+          b.onclick = async () => { await chrome.runtime.sendMessage({ type: "clearCooldown", host: c.host }); renderCdList(); };
+          line.appendChild(t); line.appendChild(b); box.appendChild(line);
+        });
+      } catch (e) { $("#exec-cooldowns").textContent = "读取冷却状态失败：" + (e && e.message || e); }
+    };
+    $("#exec-save").onclick = () => {
+      const mm = Math.max(5, Math.min(Number($("#hard-cooldown-min").value) || 20, 120));
+      const qp = Math.max(30, Math.min(Number($("#quota-per-min").value) || 180, 600));
+      const ci = Math.max(10, Math.min(Number($("#cdp-idle-sec").value) || 25, 120));
+      const val = {
+        inputBackend: $("#input-backend").value || "auto",
+        stealthDomainsExtra: $("#stealth-domains-extra").value || "",
+        hardCooldownMin: mm, quotaPerMin: qp, cdpIdleSec: ci,
+        sycmExtremeStealth: !!$("#sycm-extreme-stealth").checked
+      };
+      chrome.storage.local.set(val, () => {
+        $("#exec-msg").textContent = "已保存并即时生效";
+        setTimeout(() => { $("#exec-msg").textContent = ""; }, 3000);
+      });
+    };
+    if ($("#exec-refresh-cd")) $("#exec-refresh-cd").onclick = renderCdList;
+    renderCdList();
+  }
 
   // ---- v0.30.0 AI 模型与技能配置（直接读写本地后端 CFG，无需重启 standalone.py）
   async function dashJson(path, method, bodyObj) {

@@ -876,11 +876,69 @@
     card.querySelector(".once").addEventListener("click", () => decide("allow"));
     card.querySelector(".sess").addEventListener("click", () => decide("allow_session"));
   }
+  function _renderHardCooldownCard(sh, data, card) {
+    card.classList.add("hard-cooldown");
+    card.style.cssText = "border:1.5px solid rgba(220,38,38,.45);background:linear-gradient(180deg,rgba(254,242,242,.95),rgba(255,255,255,.95));border-radius:12px;padding:12px;margin:8px 0;";
+    const host = String(data.host || "");
+    const rawMsg = data.message || "检测到平台硬风控/限制访问提示，已自动开启保护性冷却。";
+    const fallbackUntil = Date.now() + (Number(data.cooldown_sec || 1200) * 1000);
+    const until = Number(data.cooldown_until || fallbackUntil);
+    card.innerHTML = `
+      <div style="display:flex;gap:10px;align-items:flex-start">
+        <div style="font-size:22px;line-height:1">🛡️</div>
+        <div style="flex:1;min-width:0;color:#7f1d1d">
+          <b style="font-size:13.5px;color:#991b1b">已触发平台硬风控 · 自动冷却保护</b>
+          <p style="margin:6px 0;font-size:12px;line-height:1.55;color:#7f1d1d">${esc(rawMsg)}</p>
+          <div style="font-size:11.5px;color:#991b1b">保护站点：<code>${esc(host || "当前站点")}</code></div>
+          <div class="ho-cd-timer" style="font-size:13px;font-weight:700;margin:6px 0;color:#b91c1c">冷却剩余 --:--</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+            <button type="button" class="ho-cd-wait" disabled style="padding:5px 10px;border-radius:8px;border:1px solid #fca5a5;background:#fee2e2;color:#991b1b;font-size:11.5px">冷却倒计时中（自动锁定）</button>
+            <button type="button" class="ho-cd-release" style="padding:5px 10px;border-radius:8px;border:1px solid #dc2626;background:#dc2626;color:#fff;font-size:11.5px;cursor:pointer">我已了解风险 · 解除冷却并继续</button>
+          </div>
+        </div>
+      </div>`;
+    sh.procs.appendChild(card);
+    if (!sh.execGroup.hidden) { sh.execGroup.classList.remove("collapsed"); sh.execHd.setAttribute("aria-expanded", "true"); }
+    proc(sh, "hard-cooldown-" + Date.now(), "硬风控保护性冷却 · 自动点击已锁定", "needs_human", null);
+    const timerEl = card.querySelector(".ho-cd-timer");
+    const relBtn = card.querySelector(".ho-cd-release");
+    const tick = () => {
+      if (card.dataset.done === "1") return;
+      const rem = Math.max(0, until - Date.now());
+      const mm = String(Math.floor(rem / 60000)).padStart(2, "0"), ss = String(Math.floor((rem % 60000) / 1000)).padStart(2, "0");
+      timerEl.textContent = rem > 0 ? ("冷却剩余 " + mm + ":" + ss + "（期间禁止一切自动点击与接口重放）") : "冷却倒计时已结束 · 可先手动确认页面恢复，或点击下方按钮安全续跑";
+      if (rem <= 0 && relBtn) relBtn.textContent = "冷却已结束 · 确认继续任务";
+    };
+    tick();
+    const iv = setInterval(tick, 1000);
+    card.dataset.cdIv = String(iv);
+    relBtn.addEventListener("click", async () => {
+      if (card.dataset.done === "1") return;
+      relBtn.disabled = true;
+      try { await chrome.runtime.sendMessage({ type: "clearCooldown", host }); } catch (_) {}
+      card.dataset.done = "1";
+      clearInterval(iv);
+      timerEl.textContent = "已解除冷却保护（恢复操作时请保持慢节奏）";
+      timerEl.style.color = "#0f766e";
+      card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+      card.style.opacity = ".8";
+      ledgerPartial = false;
+      renderLedger();
+      const resumeTxt = "硬风控冷却已由人工确认解除。请先 browser_snapshot 确认当前页面已恢复正常（若仍显示限制访问或安全提示，立刻停止不要点击），再保持慢节奏继续完成我刚才的任务。";
+      if (!busy) { needsHistorySummary = true; send(resumeTxt); }
+      else { timerEl.textContent = "冷却已解除；当前回合收尾完成后发送「继续」即可"; }
+    });
+    // 若冷却中途被其他端解除或倒计时到点，保持可点（不再轮询 snapshot 触发验证误判）
+  }
+
   function handoffCard(sh, data) {
     data = data || {};
     const card = el(`<div class="handoff"></div>`);
     const kind = String(data.kind || "verification");
-    const isSkillHeal = kind === "skill_heal" || data.source === "skill_engine";
+    if (kind === "hard_risk" || kind === "cooldown" || data.hard_risk) {
+      _renderHardCooldownCard(sh, data, card);
+      return;
+    }    const isSkillHeal = kind === "skill_heal" || data.source === "skill_engine";
     const rawMsg = data.message || (isSkillHeal ? "确定性技能暂停，可人工处理后继续执行。" : "当前页面遇到滑块/验证码等安全验证，需要人工完成。");
     const resumeDefault = data.resume_text || (isSkillHeal ? "继续执行技能" : "我已完成页面验证，请先确认页面已进入正常状态，再继续完成我刚才的任务。");
     card.innerHTML = `
@@ -912,6 +970,13 @@
         const cap = (snap && snap.capabilities) || {};
         const u = String((snap && (snap.url || (snap.page && snap.page.url))) || ctx.url || "");
         const hasOv = !!(cap.verification_overlay || cap.has_verification_overlay || (snap && snap.verification_overlay));
+        if (cap.risk_level === "hard" || cap.hard_risk || (snap && (snap.needs_human === "hard_risk" || snap.error === "cooldown_active"))) {
+          sigEl.textContent = "⚠ 复核发现页面仍处平台硬风控（限制访问），请勿立即继续点击，建议先保持冷却";
+          sigEl.style.color = "#dc2626";
+          btn.disabled = true;
+          btn.textContent = "硬风控保护中 · 请先在冷却卡处理";
+          return;
+        }
         const loginUrl = /login|signin|passport/i.test(u) && kind === "login";
         liveSignal2 = !!(hasOv || loginUrl);
         if (liveSignal2) {

@@ -1,0 +1,7 @@
+# Keep GitHub Linguist language classification focused on source code
+docs/** linguist-documentation
+*.md linguist-documentation
+*.txt linguist-documentation
+*.command text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf

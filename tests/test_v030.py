@@ -371,7 +371,7 @@ def run():
                 assert not hammer_errs, hammer_errs
             finally:
                 _ureq.urlopen = orig_uo
-                if ext_api._RELEASE_BG_LOCK.acquire(timeout=8):
+                if hasattr(ext_api, '_RELEASE_BG_LOCK') and ext_api._RELEASE_BG_LOCK.acquire(timeout=8):
                     ext_api._RELEASE_BG_LOCK.release()
         finally:
             sock_srv.shutdown()

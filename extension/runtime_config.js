@@ -1,6 +1,8 @@
 // BrowserPilot Open-Source Edition Runtime Configuration
 "use strict";
 (typeof self !== "undefined" ? self : window).__RUNTIME_CFG = {
+  stealthDomains: ["taobao.com", "tmall.com", "alipay.com", "alimama.com"],
+  inputBackend: "auto",
   edition: "open",
   brandName: "BrowserPilot",
   brandFull: "BrowserPilot — AI Browser Copilot",

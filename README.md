@@ -1,171 +1,200 @@
+<div align="center">
+
 # BrowserPilot
 
-> Open-source, local-first AI browser copilot for Chrome (Manifest V3).
-> Turn natural-language goals into real browser actions, verify what actually happened, and compile repeated work into **0-Token deterministic skills**.
+**Your own Chrome. Your own model. Teach it once — replay forever at 0 tokens.**
 
-**Version:** `0.30.0` · **License:** MIT · **Chrome:** 116+ (Manifest V3)
+A local-first AI browser copilot that runs **inside your real Chrome side panel**, clicks with human timing (or native CDP input), compiles any completed run into a **deterministic skill** that costs **0 model tokens**, and **locks itself down before it gets your account banned**.
 
-[中文文档](README_ZH.md) · [Releases](https://github.com/answertsundere/browserpilot/releases) · [Issues](https://github.com/answertsundere/browserpilot/issues)
+[![Release](https://img.shields.io/github/v/release/answertsundere/browserpilot?style=flat-square&color=2563eb)](https://github.com/answertsundere/browserpilot/releases)
+[![License: MIT](https://img.shields.io/github/license/answertsundere/browserpilot?style=flat-square&color=16a34a)](LICENSE)
+[![CI](https://github.com/answertsundere/browserpilot/actions/workflows/ci.yml/badge.svg)](https://github.com/answertsundere/browserpilot/actions/workflows/ci.yml)
+[![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate)
+[![Python stdlib](https://img.shields.io/badge/Backend-Python%203.10%2B%20stdlib-0ea5e9?style=flat-square&logo=python&logoColor=white)](#-quick-start-2-minutes)
 
-![BrowserPilot sidepanel](docs/screenshots/01-hero-takeover.png)
+**English** · [中文文档](README_ZH.md) · [**⬇ Download for Windows (no Python needed)**](https://github.com/answertsundere/browserpilot/releases/latest) · [Quick Start](#-quick-start-2-minutes) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/answertsundere/browserpilot/issues)
 
----
+<br>
 
-## Why BrowserPilot
+[![BrowserPilot live demo](docs/demo/browserpilot-demo.gif)](https://github.com/answertsundere/browserpilot/releases/download/v0.31.0/browserpilot-demo.mp4)
 
-Most browser agents either click blindly from screenshots or hallucinate data from scraped HTML. BrowserPilot runs a **local Python backend + Chrome side panel extension** pair:
+*Real Chrome recording: ① natural-language search &amp; page-2 data collection → ② one click compiles the run into a skill → ③ **0 Token** deterministic replay (0 model calls) → ④ platform hard-risk page triggers an **instant circuit breaker + 20-minute cooldown lock**. [**▶ Watch HD MP4 (24s, 2.2 MB)**](https://github.com/answertsundere/browserpilot/releases/download/v0.31.0/browserpilot-demo.mp4)*
 
-- **Grounded execution, honest verification.** Every action returns a page fingerprint probe (`before`/`after` diff of URL, title, form values and DOM signature), top-layer dialog analysis and explicit failure reasons. Non-idempotent clicks (submit / pay / delete) are **never blindly retried**.
-- **Trace-to-Skill 2.0 (0-Token replay + self-healing).** Compile a finished run or a recorded demo into a deterministic script with typed parameter slots. Re-running costs **zero model tokens**. If a site's DOM changes, only the broken step is repaired by a model and **hot-updated back into the skill library**.
-- **Event Sentinel (7×24 browser-bound monitors).** Assign monitoring rules to an online browser (`client_id`). BrowserPilot quietly opens a background tab (or reuses an already-open tab — without stealing focus) on a schedule, reads a CSS selector or page text, and fires edge-triggered alerts (`change`, `contains`, `not_contains`, `regex`) that light up the extension badge and can optionally run a follow-up playbook or `/skill`.
-- **API Sense Replay.** Capture the read-only XHR/fetch requests a page already makes, replace `page` / `pageSize` parameters, and replay pages gently (rate-limited, same-origin, secret-redacted) instead of scrolling endlessly.
-- **Artifacts Studio.** Ask for a report or spreadsheet and get real `.xlsx` workbooks (openpyxl-style zip structure), clean HTML reports, or SVG line charts with **straight line segments** and peak/value badges.
-- **Local-first & safety gates.** Your passwords stay in `chrome.storage.local` in your own browser profile. Three safety modes (`readonly` / `confirm` / `auto`), sensitive-page action guards, and a one-click panic stop.
+</div>
 
 ---
 
-## What's New in v0.30.0
+## Why BrowserPilot instead of another screenshot-clicking agent?
 
-| Area | Highlights |
-|---|---|
-| **Trace-to-Skill 2.0** | `server/skill_engine.py`: compile from trace JSONL, conversation history or recorded steps; slot binding (`key=value`, quoted phrases, numeric IDs); password/verification checkpoints with one-click resume; single-step AI self-healing with locator-chain fallback and atomic `skills.json` hot-update; Hub **⚡ Skill Library** tab + side panel **🧬 编译为技能** & **0 Token 直跑** buttons. |
-| **Event Sentinel** | `server/sentinel.py` + background-tab `sentinel_probe` / `sentinel_notify` in `sw.js`: schedule-driven monitors bound to a specific online browser (`client_id`, so logged-in sessions stay local and never leak cookies). Supports optional CSS `selector` scoping, four conditions (`change`, `contains`, `not_contains`, `regex` — keyword rules are edge-triggered on False→True transitions), interval `30–86400s`, extension badge + alert history, and optional `auto_run` playbook execution (including `/skill` deterministic runs). Managed in Hub **📡 事件哨兵** tab. |
-| **API Sense Replay** | New 18th tool **`browser_api`**: `api_sense.js` records sanitized request templates (strips `Cookie`, `Authorization`, `sign` headers) and replays read-only same-origin GET / safe POST queries with parameter substitution (`1–10` pages, `300–3000ms` interval, automatic stop on `401/403`, login redirect or non-JSON). |
-| **Smart network idle** | `waitready` listens to `PerformanceObserver("resource")` across worlds so `browser_wait` and post-action settle return as soon as DOM **and** XHR/fetch traffic go quiet, instead of sleeping fixed 1.5s on every click. |
-| **No more false verification loops** | `page_ops.js` now checks for **live interactive challenge widgets** (visible slider/canvas/input/iframe, excluding `验证成功` shells). Handoff cards verify with an independent snapshot and include a circuit breaker on repeated identical handoffs. |
-| **Resumable SSE & handoff** | Clean-FIN stream drops (no `answer`/`done` before EOF) and network aborts now mark the run partial and show an inline **断点续跑** banner. Fixed the `busy=true` race that kept the resume button hidden after `finally`. Handoff cards avoid duplicate clicks and auto-verify before resuming. |
-| **Cross-browser isolation & CSRF guard** | Atomic `clientId` allocation shared by service worker and side panel; job polling strictly matches `client_id` and results are rejected if posted by another client. `standalone.py` and `ext_api` enforce a Host / Origin allowlist (extensions, localhost, loopback) instead of `Access-Control-Allow-Origin: *` and reject cross-origin POSTs. |
-| **OpenAI compatibility & model tiers** | Normalizes base URLs with or without `/v1`; sends `chat_template_kwargs` only when enabled (`OPENAI_CHAT_TEMPLATE_KWARGS=1` for vLLM/Ollama thinking toggle); reads both `reasoning_content` and `reasoning`; surfaces HTTP error bodies; supports `max_completion_tokens` fallback on newer OpenAI models; auto-retries without images when a model rejects vision input; optional `model_fast` / `model_heal` / `model_routes` tiering. |
-| **Options AI settings** | Configure `ai_url`, protocol (`openai` / `ollama`), API key (in-memory by default, optional persist), main/fast/heal models, skill auto-run & self-healing from **Extension options → AI 模型与技能** and test connectivity without restarting Python. |
-| **`eval` robustness** | `browser_eval` wraps code in an isolated `AsyncFunction` supporting top-level `return` and `await` — eliminating `SyntaxError: Illegal return statement` and `Identifier has already been declared` collisions. |
+Most browser agents look impressive in a demo and get throttled, banned, or stuck in retry loops on real accounts. BrowserPilot is built for **running on accounts you actually care about**, on your own machine:
+
+| | Typical cloud / vision-only browser agents | **BrowserPilot** |
+|---|---|---|
+| **Where it runs & where your cookies live** | Remote browser container — you hand over cookies or log in on their server | **Your own Chrome side panel** — cookies, passwords and login sessions never leave your machine |
+| **Input fidelity** | Fixed JS `.click()` (0 ms press, `isTrusted: false`) or fragile pixel coordinates | **Two-tier input**: L1 humanized DOM (curved pointer, 55–115 ms hold, safe off-center point) + L2 **native CDP** `Input.*` (`isTrusted: true`, real Chinese IME insertion) |
+| **Repeat cost** | Every run re-pays full LLM vision tokens | **Trace-to-Skill 2.0**: compile once, replay at **0 tokens**; only a broken step invokes the model to self-heal and hot-update `skills.json` |
+| **When anti-bot fights back** | Keeps clicking through sliders/punish pages until the account is restricted | **Soft vs hard risk grading**: slider → polite human handoff; hard risk (`punish` / restriction banner) → **immediate circuit breaker, CDP detach, host cooldown lock** that only a human can clear |
+| **API / network tapping** | Hooks `XMLHttpRequest` in `MAIN` world (page scripts can detect or break it) | **NetGuard passive `webRequest` capture** on stealth domains + **ISOLATED-world same-origin fetch** replay — zero MAIN-world globals or hooks |
+| **Install friction** | Node/Docker/Playwright/browser binaries or cloud API keys | **Windows single-file `.exe`** (unzip → double-click `start.bat`) or **pure Python stdlib** (`python server/standalone.py` — zero `pip install` required) |
 
 ---
 
-## Screenshots
+## 🚀 Quick Start (2 minutes)
 
-| | |
-|---|---|
-| ![Claude light](docs/screenshots/02-claude-light.png) | ![Apple dark](docs/screenshots/03-apple-dark.png) |
-| ![Streaming think & ledger](docs/screenshots/04-streaming-think-ledger.png) | ![Safety confirm](docs/screenshots/05-safety-confirm.png) |
-| ![Workflow record](docs/screenshots/06-workflow-record.png) | ![Options vault](docs/screenshots/07-options-vault.png) |
-| ![Artifacts Studio](docs/screenshots/08-artifacts-studio.png) | ![Skill Library](docs/screenshots/09-skill-library.png) |
+You need two pieces: a **tiny local backend** on `127.0.0.1:18765` and the **unpacked Chrome extension**.
 
-![Sentinel monitors](docs/screenshots/10-sentinel-monitors.png)
+### Option A — Windows zero-install bundle (recommended, no Python required)
 
-![Options AI settings](docs/screenshots/11-options-ai-config.png)
+1. Download **`browserpilot-full-0.31.0.zip`** from the [**v0.31.0 release page**](https://github.com/answertsundere/browserpilot/releases/tag/v0.31.0) and extract it anywhere (e.g. `D:\browserpilot`).
+2. Double-click **`start.bat`**. It starts the bundled `browserpilot-server-windows-x64.exe` on `http://127.0.0.1:18765` and opens the local Hub.
+3. Load the extension in Chrome:
+   - Open `chrome://extensions` and enable **Developer mode** (top right).
+   - Click **Load unpacked** and select the extracted **`extension`** folder.
+4. Click the **BrowserPilot** puzzle-piece icon in Chrome's toolbar to open the side panel.
 
----
+> Windows `start.bat` / macOS `start-mac.command` / Linux `start.sh` scripts are all included in the full bundle.
 
-## Quick Start
+### Option B — Run from source (pure Python stdlib, no `pip install`)
 
-### 1. Start the local backend (Python 3.10+)
-
-`standalone.py` uses **only the Python standard library** (Playwright is only needed for running E2E tests).
-
-Default port is **`18765`** (override with `--port` or `BP_PORT`; it binds to `127.0.0.1` by default).
-
-**Option A — Local Ollama (OpenAI-compatible endpoint):**
+Requires **Python 3.10+** and **Chrome / Chromium 116+** (Edge / Brave also work).
 
 ```bash
-python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol openai --model qwen2.5:14b
+git clone https://github.com/answertsundere/browserpilot.git
+cd browserpilot
+
+# OpenAI-compatible endpoint (OpenAI, DeepSeek, Moonshot, Qwen/DashScope, vLLM, LM Studio, ...)
+export OPENAI_BASE_URL=https://api.openai.com/v1
+export OPENAI_API_KEY=sk-your-key
+export OPENAI_MODEL=gpt-4.1-mini
+
+python server/standalone.py
 ```
 
-**Option B — OpenAI / DeepSeek / any OpenAI-compatible cloud API:**
+Windows PowerShell equivalent:
 
-```bash
-# OpenAI
-python server/standalone.py --ai-url https://api.openai.com --ai-key sk-YOUR_KEY --model gpt-4o
-
-# DeepSeek
-python server/standalone.py --ai-url https://api.deepseek.com --ai-key sk-YOUR_KEY --model deepseek-chat
+```powershell
+$env:OPENAI_BASE_URL = "https://api.openai.com/v1"   # or https://api.deepseek.com/v1
+$env:OPENAI_API_KEY  = "sk-your-key"
+$env:OPENAI_MODEL    = "gpt-4.1-mini"                 # or deepseek-chat, qwen-plus, ...
+python server/standalone.py
 ```
 
-**Option C — Ollama native protocol:**
+CLI flags also work (or set them later in **Options → AI 模型与技能**, which hot-reloads `/api/ext/config` **without restarting Python**):
 
 ```bash
+python server/standalone.py --ai-url https://api.deepseek.com --api-key sk-your-key --model deepseek-chat --protocol openai
+# Local Ollama (native Ollama protocol):
 python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --model qwen2.5:14b
 ```
 
-Both `https://api.openai.com` and `https://api.openai.com/v1` work — `/v1` is normalized automatically.
+Then load `extension/` via `chrome://extensions` → **Developer mode** → **Load unpacked**, and pin **BrowserPilot** to your toolbar.
 
-Optional environment variables (or copy `.env.example` and export them in your shell):
+### Your first 3 runs
 
-- `BP_PORT` (default `18765`), `BP_HOST` (default `127.0.0.1`), `BP_TOKEN` (optional bearer token for LAN exposure)
-- `OPENAI_BASE_URL` / `AI_URL`, `OPENAI_API_KEY` / `AI_API_KEY`, `OPENAI_MODEL` / `AI_MODEL`, `AI_PROTOCOL` (`openai` / `ollama`)
-- `BP_MODEL_FAST`, `BP_MODEL_HEAL` (model tiering for finishing/healing steps), `BP_TIERED_EXECUTION=1` (enable tiered routing)
-- `BP_SKILLS_ENABLED=0` (disable automatic skill matching), `BP_SKILL_AUTO_HEAL=0` (disable single-step self-healing)
-
-You can also set/change AI URL, protocol, API key and models later from **chrome://extensions → BrowserPilot → Details → Extension options → AI 模型与技能**.
-
-### 2. Load the Chrome extension
-
-**From Release ZIP:**
-
-1. Download `browserpilot-extension-0.30.0.zip` from [Releases](https://github.com/answertsundere/browserpilot/releases).
-2. Unzip it into a folder (you should see `manifest.json` directly inside that folder).
-3. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the unzipped folder.
-
-**From source:**
-
-1. Open `chrome://extensions` → **Developer mode** → **Load unpacked**.
-2. Select this repository's `extension/` folder.
-3. Click the BrowserPilot toolbar icon to open the side panel. Pin it for quick access.
-
-### 3. Run a skill at 0 Token or set up a Sentinel
-
-- Finish any multi-step task, then click **🧬 编译为技能** in the answer footer — or record a demo and click **存为工作流**.
-- Next time, click **0 Token 直跑** on the workflow card (or say "运行技能 …" in chat). BrowserPilot replays the steps deterministically and repairs only a broken step if the page changed.
-- Open the **进化总控台** (Hub, `http://127.0.0.1:18765/api/ext/hub`) to browse/edit skills, view sentinel monitors, or compile past runs into skills directly from the activity replay drawer.
-- Set an `Authorization` / token on the server (`--token` / `BP_TOKEN`) if you expose `--host 0.0.0.0` on a LAN. **Sentinel monitors require at least one connected browser with its relay online** (open side panel or background relay) so `client_id` can run probes.
-
-### Automatic extension updates
-
-When your extension talks to a running `standalone.py`, `updateCheck` queries `/api/ext/release`:
-
-1. It first looks for `server/static/browserpilot-extension-X.Y.Z.zip` on the server.
-2. If none exists, it falls back to the public GitHub Releases API (proxied through your local backend so downloads work reliably, with SHA-256 verification when supplied in the release notes).
-3. Updates are applied in place via Chrome's File System Access API and `chrome.runtime.reload()`.
+1. **Chat in the side panel** (make sure it shows **连接中 / 已连接** to `http://127.0.0.1:18765`):
+   > *Search for wireless keyboards on this shop site and export the top 10 prices to an Excel file.*
+2. **Compile the finished run**: click **🧬 编译为技能** under the answer. Next time type `/skill ...` (or hit **0 Token 直跑** on the saved workflow card) — it replays deterministically and only calls a model if a step breaks.
+3. **Open the Hub**: visit `http://127.0.0.1:18765/api/ext/hub` for live activity, issues/SOPs, the **⚡ 确定性技能库** (Skill Library) and **📡 事件哨兵** (Event Sentinel).
 
 ---
 
-## Architecture
+## ✨ What's inside
+
+### 🧬 Trace-to-Skill 2.0 — deterministic replay that heals itself
+- **Compile** from conversation tool traces (`compile_conversation`), recorded browser steps (`from_record` / `from_steps`), or disk trace JSONL (`compile_trace`).
+- **Typed parameter slots** (`{{keyword}}`, IDs) auto-bound from `key=value`, quoted strings or numbers in natural language.
+- **Single-step self-heal**: if a selector breaks after a site redesign, a small fast model retries only that step (locator chain first, ≤3 healing rounds), atomically writes the fixed step back to `skills.json`, and resumes replay from `idx + 1`.
+- **Human checkpoints**: password fields and live slider overlays pause at an exact step cursor (`_CHECKPOINTS`); after you finish in the page, one click resumes instead of restarting from scratch.
+
+### 🛡️ Two-tier input + anti-ban guardrails (new in v0.31.0)
+
+| Area | What it does |
+|---|---|
+| **L1 humanized DOM (`backend: "dom"`)** | Default on normal sites, zero debugger banner. Bezier-like pointer path, **55–115 ms press hold**, safe off-center coordinates (25–75% inside the box), `alt_point` fallback when partially covered. |
+| **L2 native CDP input (`backend: "cdp"`)** | `chrome.debugger` `Input.dispatchMouseEvent` / `Input.insertText` / `Input.dispatchKeyEvent` produce **`isTrusted: true`** events. Chinese text goes via `Input.insertText` (never key-by-key `dispatchKeyEvent`), `Ctrl+A` never types a stray `a`, and it makes **zero `Runtime.*` calls**. Session pool auto-detaches after idle (`cdpIdleSec`), **re-measures coordinates after attach** (to account for the debugger infobar shifting `innerHeight`), and falls back to L1 (`cdp_fallback: true`) if F12 DevTools already occupies the tab. |
+| **Stealth mode for strong-risk domains** | Built-in `stealthDomains` (`taobao.com`, `tmall.com`, `alipay.com`, `alimama.com`) plus custom `stealthDomainsExtra` (hot-applied in Options). On matching pages: **no takeover overlay DOM** (toolbar badge instead), **no MAIN-world API hooks** (`api_sense.js` registered via `chrome.scripting.registerContentScripts` with `excludeMatches` so custom domains also work at runtime), and **automatic CDP input with paced batch intervals**. |
+| **NetGuard passive network capture** | Uses `chrome.webRequest` passively — never touches page `XMLHttpRequest`/`fetch`. Tracks in-flight XHR/fetch counts for smarter `waitready` network-idle detection, enforces a **per-tab per-minute request quota** (`quotaPerMin`, default 180), and captures sanitized read-only templates for `browser_api` replay **in the ISOLATED world** (same-origin cookies attached automatically; secrets/tokens/phones redacted; `allow_post: true` required for POST queries; non-readonly URLs rejected). |
+| **Soft vs hard risk grading + hard cooldown lock** | `snapshot` reports `capabilities.risk_level` (`none` / `soft` / `hard`). **Soft** = live slider/captcha overlay → normal human verification handoff. **Hard** = punish URL (`_____tmd_____`, `/punish`) or restriction banners (「【安全提示】…限制访问 / 异常访问行为」). Hard risk **immediately** locks the host (`hardCooldownMin`, default 20 min, persisted in `chrome.storage.session`), **detaches CDP**, blocks `click`/`type`/`key`/`eval`/`api` replay while still allowing read-only `snapshot`/`extract`/`tabs`, **breaks out of `run_chat` without burning model retries**, and renders a red **cooldown card** with a live countdown and a single human-only **「我已了解风险 · 解除冷却并继续」** button. The model has **no tool** to clear a cooldown. |
+
+### 📡 Event Sentinel — 7×24 browser-bound monitors
+- Bind rules to an online browser's `client_id` (or `agent_id` label routing to multiple browsers). Sessions and cookies stay in that browser.
+- Polls in a silent background tab (or reuses an open matching tab without stealing focus) and reads a CSS selector or page text.
+- Four conditions: `change` (content hash change), `contains`, `not_contains`, `regex` — keyword rules use **False→True edge triggering** so they never spam you. Intervals from 30s.
+- Fires a red `警` badge on the extension icon for 30s, logs to alert history, and can optionally `auto_run` a follow-up prompt or `/skill` playbook.
+
+### 🔌 API Sense Replay (`browser_api`)
+- Records the read-only XHR/fetch templates a page already makes (headers `Cookie`, `Authorization`, `sign`, `token` stripped; URL credentials masked).
+- Replays 1–10 pages with `page` / `pageSize` substitution at 300–3000 ms intervals, halting immediately on `401/403`, login redirects or non-JSON responses.
+- On Stealth domains `browser_api` transparently uses **NetGuard templates + ISOLATED fetch** instead of MAIN-world hooks. Signed dynamic-signature APIs (`mtop` HMAC etc.) intentionally fall back to DOM or model steps rather than fragile blind replay.
+
+### 📊 Grounded actions & deliverables
+- **Before/after page fingerprint probes** (URL, title, form values, DOM signature) + top-layer modal analysis + non-idempotent protection (submit/pay/delete clicks are **never** blindly retried).
+- **`browser_api` / `browser_extract` / `duck_generate` artifacts**: HTML reports, `.xlsx` workbooks (pure-stdlib OOXML writer built in; `openpyxl` used for styled formatting when available — pre-bundled in the Windows `.exe`), SVG charts, and a local **Hub** (`/api/ext/hub`) to inspect traces, skills, sentinels and evolution patterns.
+- **Three safety modes**: `readonly` (no page mutations), `confirm` (confirm gate before risky steps), `auto` (autonomous within guardrails) — switchable in the side panel. One-click **Stop** aborts both model turns and replay.
+
+---
+
+## 🧱 Architecture
 
 ```
-┌──────────────────────────── Chrome (MV3) ───────────────────────────┐
-│  sidepanel.js  ── SSE ──►  server/ext_api.py  (standalone.py)       │
-│       │                          │                                  │
-│  service worker (sw.js)          ├── skill_engine.py (0-Token)      │
-│   ├── page_ops.js  (ISOLATED)    ├── sentinel.py     (7×24 monitors)│
-│   ├── api_sense.js (MAIN world)  ├── artifact_studio.py             │
-│   └── job relay (long-poll)      └── hub_studio.py (/api/ext/hub)    │
-└─────────────────────────────────────────────────────────────────────┘
+┌──────────────────────── Chrome (your profile, your cookies) ────────────────────────┐
+│  Side Panel (sidepanel.js)  ── SSE ──┐                                              │
+│  Service Worker (sw.js)              │   chrome.runtime.sendMessage / chrome.scripting
+│    ├─ L1: page_ops.js (ISOLATED)     │   ├─ NetGuard (webRequest) · 0 MAIN hooks     │
+│    ├─ L2: CdpInput (cdp_input.js)    │   └─ api_sense.js (MAIN, non-stealth only)     │
+│    └─ Task queue (client_id locked)  │                                               │
+└──────────────────────────────────────┼──────────────────────────────────────────────┘
+                                       │ HTTP + SSE (127.0.0.1:18765, Origin-guarded)
+┌──────────────────────────────────────▼──────────────────────────────────────────────┐
+│  server/standalone.py  (pure Python stdlib ThreadingHTTPServer, binds 127.0.0.1)      │
+│    ├─ ext_api.py         18 tools · confirm gate · run_chat loop · hard-risk breaker │
+│    ├─ skill_engine.py    Trace-to-Skill 2.0 compile / slot binding / self-heal       │
+│    ├─ sentinel.py        Edge-triggered monitors & background probe dispatch        │
+│    ├─ hub_studio.py      Local Hub UI (/api/ext/hub)                                 │
+│    └─ artifact_studio.py HTML / XLSX (stdlib OOXML fallback) / SVG deliverables      │
+└─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **18 LLM tools:** `browser_open`, `browser_tabs`, `browser_snapshot`, `browser_click`, `browser_key`, `browser_type`, `browser_eval`, `browser_wait`, `browser_scroll`, `browser_close`, `browser_do` (1–12 batched steps), `browser_patch`, `browser_save_accounts`, `browser_login`, `browser_extract`, `browser_vision` (Set-of-Mark screenshots), `browser_api` (API Sense replay), `create_artifact`.
-- **HTTP endpoints** (under `/api/ext/...`): `/chat` (SSE), `/ai/ask`, `/ai/stop`, `/ai/decision`, `/status`, `/config` (GET + POST), `/jobs/*`, `/skills`, `/sentinels`, `/artifact`, `/release`, `/release/download`, `/evolve/*`, `/trace/*`, `/hub`.
+| HTTP endpoint | Purpose |
+|---|---|
+| `GET /health`, `GET /api/ext/status` | Health check (`version`, `profile`, `tools`) and online browser clients |
+| `POST /api/ext/ai/chat` (SSE) | Streaming agent turn (`step`, `think`, `delta`, `handoff`, `skill_*`, `answer`, `done` events) |
+| `POST /api/ext/ai/stop`, `POST /api/ext/ai/decision` | Abort a running turn; resolve `confirm` mode gates |
+| `GET/POST /api/ext/skills`, `GET /api/ext/skills/detail` | Skill list, compile (`compile_conversation`/`compile_trace`/`from_steps`/`from_record`), run, enable/disable, patch, delete |
+| `GET/POST /api/ext/sentinel` | Monitor rules & alerts (`create`/`update`/`toggle`/`delete`/`run_now`/`clear_alerts`) |
+| `GET/POST /api/ext/config`, `GET /api/ext/tools` | Live model / stealth / cooldown configuration and tool schemas |
+| `GET /api/ext/hub` | Local management Hub (activity, issues, members, SOPs, skills, sentinel) |
+| `GET /api/ext/release`, `GET /api/ext/release/download` | Extension self-update metadata and package download |
 
-## Security & Privacy Notes
+---
 
-- **Passwords:** Stored locally in your browser profile (`chrome.storage.local`). Model prompts receive only non-secret account metadata (`label`, `domains`, `username`, `auto_login` flag), never passwords. Recorded password steps are masked as `{{密码}}` and paused for you or the local vault at execution time.
-- **Origin & Host checks:** Local server rejects browser cross-site requests carrying untrusted `Origin` headers and non-local `Host` headers (DNS rebinding defense). Set `BP_TOKEN` when binding to non-loopback interfaces.
-- **Clicks:** Payment/captcha/submit URLs and submit-type clicks block auto-retry and honor `sensitive_guard` / `readonly` / `confirm` modes.
+## 🔐 Security & privacy notes
 
-## Development & Tests
+- **Loopback-only by default**: `standalone.py` binds `127.0.0.1:18765` (`BP_PORT` overrides port). Do **not** expose it to a LAN without setting `BP_TOKEN` (`AUTH_TOKEN`) — every `/api/ext/*` call then requires `Authorization: Bearer <token>`.
+- **Origin / Host CSRF & DNS-rebinding protection**: `Origin` headers are validated against extension origins (`chrome-extension://...`), loopback and same-Host origins; `Access-Control-Allow-Origin` reflects trusted origins only, never `*`. Evil cross-site pages get HTTP **403**.
+- **Strict browser routing**: relay jobs require a non-empty `client_id` (no broadcast tasks) and job results are verified against the submitting `client_id` so two Chrome profiles can never steal each other's jobs.
+- **Passwords stay local**: account passwords live in `chrome.storage.local`. Password fields trigger a human handoff (`password_field`) unless you explicitly allow auto-fill in your local policy; typed password values are masked in recorded workflows (`***`) and never written into skill files or traces in plaintext.
+- **What goes to the model**: page snapshots (DOM summaries, item text, bounding boxes), tool results and conversation context go to **the model endpoint you configure** (`ai_url`). Set up a local Ollama/vLLM endpoint if you want zero data leaving your LAN.
+
+---
+
+## 🛠 Development & tests
 
 ```bash
-# Full suite: zero-leak audit, syntax checks, v0.30 core contracts,
-# server unit contracts, local HTTP server check, and real Chrome E2E
-python tests/test_suite.py
+# Full suite: zero-leak audit, JS/Python syntax, v0.30 + v0.31 contract tests,
+# standalone HTTP Origin guard tests, and real Chrome E2E
+python -X utf8 tests/test_suite.py
+python -X utf8 tests/test_v031.py
 
-# Skip Chrome E2E (e.g. minimal CI container without Chrome)
+# CI / headless servers without Chrome (exact commands GitHub Actions runs)
 python tests/test_suite.py --no-browser
+python tests/test_v031.py --no-browser
 
-# Standalone v0.30 unit & contract suite
-python tests/test_v030.py
-
-# Build extension zip into dist/ with zero-leak audit
+# Build extension zip into dist/ (runs built-in forbidden-token leak audit)
 python build.py
 ```
+
+See [**CHANGELOG.md**](CHANGELOG.md) for full per-version release notes.
 
 ## License
 

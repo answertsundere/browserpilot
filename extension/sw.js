@@ -2,6 +2,7 @@
 // Responsibilities: backend HTTP proxy, browser automation relay, takeover overlay, recorder, job polling.
 "use strict";
 importScripts("runtime_config.js");
+try { importScripts("cdp_input.js", "net_guard.js"); } catch (_) {}
 const RUNTIME_CFG = self.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false, extraScripts: [], aiGroupTitle: "BrowserPilot", pageSpecs: ["baidu_search.json"] };
 if (Array.isArray(RUNTIME_CFG.extraScripts)) {
   for (const _sc of RUNTIME_CFG.extraScripts) {
@@ -456,7 +457,336 @@ async function fxSessionSet(a) {
   }
   return { ok: true, active: false, tabId: tid };
 }
+// ===== v0.31.0 Stealth 强风控隐身策略 + 分层 CDP/DOM 输入调度 + 硬风控冷却锁 =====
+let _execPolicyCache = null, _execPolicyAt = 0, _execPolicyLoading = null, _policyEpoch = 0;
+const _cooldownMem = new Map();
+let _cooldownLoaded = null;
+
+function _hostOf(u) { try { return String(new URL(String(u || "")).hostname || "").toLowerCase(); } catch (_) { return ""; } }
+function _domainList(v) {
+  const arr = Array.isArray(v) ? v : String(v || "").split(/[,，\s\n]+/);
+  return arr.map((x) => String(x || "").trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0].replace(/:\d+$/, "").replace(/^\.+/, "")).filter(Boolean);
+}
+function _domainMatch(host, list) {
+  if (!host) return false;
+  return (list || []).some((d) => host === d || host.endsWith("." + d));
+}
+
+async function getExecPolicy() {
+  const now = Date.now();
+  if (_execPolicyCache && now - _execPolicyAt < 4000) return _execPolicyCache;
+  if (_execPolicyLoading) return _execPolicyLoading;
+  const _ep = _policyEpoch;
+  _execPolicyLoading = chrome.storage.local.get({
+    inputBackend: (typeof RUNTIME_CFG !== "undefined" && RUNTIME_CFG.inputBackend) || "auto",
+    stealthDomainsExtra: "",
+    hardCooldownMin: 20,
+    quotaPerMin: 180,
+    cdpIdleSec: 25,
+    stealthPaceMs: 1100
+  }).then((s) => {
+    const _epOk = (_ep === _policyEpoch);
+    const policy = {
+      inputBackend: ["auto", "cdp", "dom"].includes(String(s.inputBackend || "").toLowerCase()) ? String(s.inputBackend).toLowerCase() : "auto",
+      stealthExtra: _domainList(s.stealthDomainsExtra),
+      hardCooldownMin: Math.max(5, Math.min(Number(s.hardCooldownMin) || 20, 120)),
+      quotaPerMin: Math.max(30, Math.min(Number(s.quotaPerMin) || 180, 600)),
+      cdpIdleSec: Math.max(10, Math.min(Number(s.cdpIdleSec) || 25, 120)),
+      stealthPaceMs: Math.max(600, Math.min(Number(s.stealthPaceMs) || 1100, 5000))
+    };
+    if (typeof CdpInput !== "undefined") CdpInput.configure({ idleMs: policy.cdpIdleSec * 1000 });
+    if (_epOk) { _execPolicyCache = policy; _execPolicyAt = Date.now(); }
+    _execPolicyLoading = null;
+    return policy;
+  }).catch(() => {
+    _execPolicyLoading = null;
+    return { inputBackend: "auto", stealthExtra: [], hardCooldownMin: 20, quotaPerMin: 180, cdpIdleSec: 25, stealthPaceMs: 1100 };
+  });
+  return _execPolicyLoading;
+}
+try {
+  chrome.storage.onChanged.addListener((ch, area) => { if (area === "local") { _policyEpoch++; _execPolicyCache = null; _execPolicyLoading = null; } });
+} catch (_) {}
+
+// v0.31.0 API Sense 动态注册：内置强风控域 + 用户自定义 stealthDomainsExtra 全部走 Chrome 原生 excludeMatches
+// 静态 manifest content_scripts 不支持动态域排除，因此 api_sense.js 由 SW 在这里按策略注册（仍在 document_start MAIN 执行）。
+const API_SENSE_SCRIPT_ID = "bp-api-sense-main";
+let _csSyncChain = Promise.resolve();
+function _stealthExcludePatterns(domains) {
+  const out = [];
+  for (const raw of (domains || [])) {
+    let s = String(raw || "").trim().toLowerCase();
+    if (!s) continue;
+    s = s.replace(/^https?:\/\//, "").split("/")[0].replace(/:\d+$/, "");
+    if (s.startsWith("*://")) continue;
+    s = s.replace(/^\.+|\.+$/g, "");
+    if (s.startsWith("*.")) s = s.slice(2);
+    if (!s || s.includes("*")) continue;
+    for (const pat of ["*://" + s + "/*", "*://*." + s + "/*"]) { if (!out.includes(pat)) out.push(pat); }
+  }
+  return out;
+}
+async function _doSyncApiSenseScript() {
+  if (typeof chrome.scripting.registerContentScripts !== "function") return { ok: false, error: "registerContentScripts_unavailable" };
+  const rawCfg = await chrome.storage.local.get({ stealthDomainsExtra: "" });
+  const extraList = _domainList(rawCfg.stealthDomainsExtra);
+  const builtin = (typeof RUNTIME_CFG !== "undefined" && Array.isArray(RUNTIME_CFG.stealthDomains) && RUNTIME_CFG.stealthDomains.length)
+    ? RUNTIME_CFG.stealthDomains.slice() : [];
+  for (const d of ["taobao.com", "tmall.com", "alipay.com", "alimama.com"]) if (!builtin.includes(d)) builtin.push(d);
+  const excludeMatches = _stealthExcludePatterns(builtin.concat(extraList));
+  const spec = {
+    id: API_SENSE_SCRIPT_ID,
+    matches: ["http://*/*", "https://*/*"],
+    excludeMatches,
+    js: ["api_sense.js"],
+    runAt: "document_start",
+    world: "MAIN",
+    allFrames: false,
+    persistAcrossSessions: true
+  };
+  const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [API_SENSE_SCRIPT_ID] });
+  if (existing && existing.length) await chrome.scripting.updateContentScripts([spec]);
+  else await chrome.scripting.registerContentScripts([spec]);
+  return { ok: true, excludeMatches };
+}
+function syncApiSenseScript() {
+  _csSyncChain = _csSyncChain.then(() => _doSyncApiSenseScript()).catch((e) => ({ ok: false, error: String((e && e.message) || e) }));
+  return _csSyncChain;
+}
+syncApiSenseScript();
+try {
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area === "local" && ch.stealthDomainsExtra) {
+      syncApiSenseScript();
+      const prev = _stealthExcludePatterns(_domainList(ch.stealthDomainsExtra.oldValue || ""));
+      const next = _stealthExcludePatterns(_domainList(ch.stealthDomainsExtra.newValue || ""));
+      // 对已打开但新被纳入 Stealth 的标签页：标记禁用已挂载的采集钩子（下次刷新/导航起彻底不注入）
+      for (const p of next) {
+        if (prev.includes(p)) continue;
+        const m = p.match(/^\*:\/\/\*\.(.+)\/\*$/);
+        if (!m) continue;
+        const dom = m[1];
+        chrome.tabs.query({}, (tabs) => {
+          for (const t of (tabs || [])) {
+            const h = _hostOf(t.url || "");
+            if (h && (h === dom || h.endsWith("." + dom))) {
+              inject(t.id, "MAIN", function () {
+                try {
+                  window.__yhApiSenseDisabled = true;
+                  if (window.__yhApiSenseApi) window.__yhApiSenseApi.disabled = true;
+                  return { ok: true };
+                } catch (_) { return { ok: false }; }
+              }, []).catch(() => {});
+            }
+          }
+        });
+      }
+    }
+  });
+} catch (_) {}
+
+async function isStealthUrl(u) {
+  const host = _hostOf(u);
+  if (!host) return false;
+  const base = (typeof RUNTIME_CFG !== "undefined" && Array.isArray(RUNTIME_CFG.stealthDomains)) ? RUNTIME_CFG.stealthDomains : [];
+  const pol = await getExecPolicy();
+  return _domainMatch(host, base) || _domainMatch(host, pol.stealthExtra);
+}
+async function isStealthTab(tabId) {
+  try { const t = await chrome.tabs.get(tabId); return await isStealthUrl(t.url || t.pendingUrl || ""); } catch (_) { return false; }
+}
+
+async function _loadCooldowns() {
+  if (_cooldownLoaded) return _cooldownLoaded;
+  _cooldownLoaded = (async () => {
+    try {
+      if (chrome.storage.session) {
+        const r = await chrome.storage.session.get({ cooldownMap: {} });
+        const cm = (r && r.cooldownMap) || {};
+        const now = Date.now();
+        for (const k of Object.keys(cm)) { if (cm[k] && Number(cm[k].until) > now) _cooldownMem.set(k, cm[k]); }
+      }
+    } catch (_) {}
+    return true;
+  })();
+  return _cooldownLoaded;
+}
+async function _saveCooldowns() {
+  try {
+    const obj = {};
+    const now = Date.now();
+    for (const [k, v] of _cooldownMem.entries()) if (v && v.until > now) obj[k] = v;
+    if (chrome.storage.session) await chrome.storage.session.set({ cooldownMap: obj });
+  } catch (_) {}
+}
+async function getCooldownForHost(host) {
+  await _loadCooldowns();
+  const k = String(host || "").toLowerCase();
+  if (!k) return null;
+  const cd = _cooldownMem.get(k);
+  if (!cd) return null;
+  if (cd.until <= Date.now()) { _cooldownMem.delete(k); await _saveCooldowns(); return null; }
+  return cd;
+}
+async function triggerCooldown(tabId, host, reason) {
+  await _loadCooldowns();
+  const h = String(host || "").toLowerCase();
+  if (!h) return null;
+  const pol = await getExecPolicy();
+  const until = Date.now() + pol.hardCooldownMin * 60000;
+  const rec = { host: h, until, reason: String(reason || "hard_risk").slice(0, 80), created_at: Date.now(), cooldown_min: pol.hardCooldownMin };
+  // 新硬风控覆盖旧剩余时间（取较晚者，不缩短保护）
+  const prev = _cooldownMem.get(h);
+  if (prev && prev.until > rec.until) { rec.until = prev.until; }
+  _cooldownMem.set(h, rec);
+  await _saveCooldowns();
+  // 立即断开该标签 CDP 调试器，避免顶部黄条持续刺激风控
+  try { if (typeof CdpInput !== "undefined") CdpInput.detachNow(tabId); } catch (_) {}
+  return rec;
+}
+async function clearCooldown(host) {
+  await _loadCooldowns();
+  _cooldownMem.delete(String(host || "").toLowerCase());
+  await _saveCooldowns();
+  return true;
+}
+async function listCooldowns() {
+  await _loadCooldowns();
+  const now = Date.now(), out = [];
+  for (const [k, v] of _cooldownMem.entries()) {
+    if (v && v.until > now) out.push(Object.assign({}, v, { cooldown_sec: Math.ceil((v.until - now) / 1000) }));
+  }
+  return out;
+}
+
+function _callPageInFrame(tabId, fm, opName, args) {
+  return fm ? injectAt(tabId, opName, args, fm.frameId) : inject(tabId, "ISOLATED", pageFn(opName), args);
+}
+
+async function _ensureCdpAttached(tabId) {
+  if (typeof CdpInput === "undefined") throw new Error("cdp_input_module_missing");
+  const already = CdpInput.isAttached(tabId);
+  await CdpInput.attach(tabId);
+  // attach 首次会弹出顶部调试提示条，页面视口上移；必须等布局稳定后再测量元素坐标
+  await sleep(already ? 35 : 280);
+}
+
+async function pickInputBackend(tabId, a, op) {
+  const ex = a && a.backend ? String(a.backend).toLowerCase() : "";
+  if (ex === "dom" || ex === "cdp") return ex;
+  const pol = await getExecPolicy();
+  if (pol.inputBackend === "dom" || pol.inputBackend === "cdp") return pol.inputBackend;
+  return (await isStealthTab(tabId)) ? "cdp" : "dom";
+}
+
+async function dispatchClickAction(tabId, fm, a, cx, cy, dbl, off) {
+  const backend = await pickInputBackend(tabId, a, "click");
+  if (backend === "dom") {
+    return await _callPageInFrame(tabId, fm, "click", fm ? [fm.local, "", "", "", null, null, dbl] : [a.index || 0, a.selector || "", a.text || "", a.near || "", cx, cy, dbl]);
+  }
+  // CDP 真实输入（isTrusted=true）：先 attach 等布局稳定 → 页内 measure_click 算偏心安全点 → Input.dispatchMouseEvent
+  const offX = off ? (Number(off.dx != null ? off.dx : off.x) || 0) : 0, offY = off ? (Number(off.dy != null ? off.dy : off.y) || 0) : 0;
+  try {
+    await _ensureCdpAttached(tabId);
+    const m = await _callPageInFrame(tabId, fm, "measure_click", [fm ? fm.local : (a.index || 0), a.selector || "", a.text || "", a.near || "", cx, cy]);
+    if (!m || !m.ok) return m || { ok: false, error: "measure_failed" };
+    const r = await CdpInput.click(tabId, Number(m.x) + offX, Number(m.y) + offY, { double: dbl });
+    return {
+      ok: true, backend: "cdp", is_trusted: true, humanized: true, press_ms: r.press_ms, move_ms: r.move_ms,
+      target: Object.assign({}, m.target || {}, { x: Math.round(m.x), y: Math.round(m.y) }),
+      anchor: m.anchor || "cdp", double: dbl || undefined,
+      alt_point: m.alt_point || undefined, healed: m.healed || undefined
+    };
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    const fb = await _callPageInFrame(tabId, fm, "click", fm ? [fm.local, "", "", "", null, null, dbl] : [a.index || 0, a.selector || "", a.text || "", a.near || "", cx, cy, dbl]);
+    if (fb && typeof fb === "object") { fb.cdp_fallback = true; fb.cdp_fallback_reason = msg; }
+    return fb || { ok: false, error: msg, cdp_fallback: true };
+  }
+}
+
+async function dispatchTypeAction(tabId, fm, a, allowPass, doClear) {
+  const backend = await pickInputBackend(tabId, a, "type");
+  if (backend === "dom") {
+    return await _callPageInFrame(tabId, fm, "type", fm ? [fm.local, "", "", a.text, !!a.submit, doClear && a.clear !== false, "", allowPass]
+                                                      : [a.index || 0, a.selector || "", a.locate_text || "", a.text, !!a.submit, doClear && a.clear !== false, a.near || "", allowPass]);
+  }
+  const off = fm ? await frameOffset(tabId, fm.frameId).catch(() => null) : null;
+  const offX = off ? (Number(off.dx != null ? off.dx : off.x) || 0) : 0, offY = off ? (Number(off.dy != null ? off.dy : off.y) || 0) : 0;
+  try {
+    await _ensureCdpAttached(tabId);
+    const m = await _callPageInFrame(tabId, fm, "measure_type", [fm ? fm.local : (a.index || 0), a.selector || "", a.locate_text || "", a.text, !!a.submit, doClear && a.clear !== false, a.near || "", allowPass]);
+    if (!m || !m.ok) return m || { ok: false, error: "measure_type_failed" };
+    if (m.kind && m.kind !== "text") {
+      const rSel = await _callPageInFrame(tabId, fm, "type", [fm ? fm.local : (a.index || 0), "", a.locate_text || "", a.text, false, true, "", allowPass]);
+      if (rSel && typeof rSel === "object") rSel.cdp_fallback = "non_text_input";
+      return rSel;
+    }
+    const r = await CdpInput.typeText(tabId, Number(m.x) + offX, Number(m.y) + offY, String(a.text != null ? a.text : ""), {
+      clear: doClear && a.clear !== false, submit: !!a.submit, isPassword: !!m.is_password
+    });
+    let vr = { value_ok: true };
+    if (!a.submit) {
+      vr = await _callPageInFrame(tabId, fm, "read_type_value", [fm ? fm.local : (a.index || 0), a.selector || "", a.locate_text || "", a.near || "", String(a.text != null ? a.text : ""), !!m.is_password]) || {};
+    }
+    const out = { ok: true, backend: "cdp", is_trusted: true, target: m.target, anchor: m.anchor, value_ok: vr.value_ok !== false, len: vr.len, submit: !!a.submit || undefined, is_password: m.is_password || undefined };
+    if (vr.text_ok !== undefined) out.text_ok = vr.text_ok;
+    if (m.healed) out.healed = true;
+    return out;
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    const fb = await _callPageInFrame(tabId, fm, "type", fm ? [fm.local, "", "", a.text, !!a.submit, doClear && a.clear !== false, "", allowPass]
+                                                         : [a.index || 0, a.selector || "", a.locate_text || "", a.text, !!a.submit, doClear && a.clear !== false, a.near || "", allowPass]);
+    if (fb && typeof fb === "object") { fb.cdp_fallback = true; fb.cdp_fallback_reason = msg; }
+    return fb || { ok: false, error: msg, cdp_fallback: true };
+  }
+}
+
+async function dispatchKeyAction(tabId, a, keyName) {
+  const backend = await pickInputBackend(tabId, a, "key");
+  const mods = Array.isArray(a.modifiers) ? a.modifiers : [];
+  if (backend === "dom") {
+    return await inject(tabId, "ISOLATED", pageFn("key"), [keyName, mods, a.index || 0, a.selector || ""]);
+  }
+  try {
+    await _ensureCdpAttached(tabId);
+    const m = await inject(tabId, "ISOLATED", pageFn("measure_key"), [keyName, mods, a.index || 0, a.selector || ""]);
+    if (!m || !m.ok) return m || { ok: false, error: "measure_key_failed" };
+    if (m.x != null && m.y != null && (a.selector || a.index)) {
+      await CdpInput.click(tabId, Number(m.x), Number(m.y), {});
+    }
+    await CdpInput.key(tabId, keyName, mods);
+    return { ok: true, key: keyName, backend: "cdp", is_trusted: true, modifiers: mods };
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    const fb = await inject(tabId, "ISOLATED", pageFn("key"), [keyName, mods, a.index || 0, a.selector || ""]);
+    if (fb && typeof fb === "object") { fb.cdp_fallback = true; fb.cdp_fallback_reason = msg; }
+    return fb || { ok: false, error: msg, cdp_fallback: true };
+  }
+}
+
 async function pageFx(tabId, phase, data) {
+  // v0.31.0 Stealth：强风控域名页面零 DOM 注入（不画灵动岛/光标/光晕），仅用工具栏原生角标提示状态
+  try {
+    if (await isStealthTab(tabId)) {
+      try {
+        const txt = (phase === "done" || phase === "idle" || phase === "idle-hide") ? "" : "AI";
+        await chrome.action.setBadgeBackgroundColor({ tabId, color: phase === "error" ? "#dc2626" : (phase === "done" ? "#059669" : "#d97706") });
+        await chrome.action.setBadgeText({ tabId, text: txt });
+      } catch (_) {}
+      if (phase !== "idle-hide") {
+        try {
+          await inject(tabId, "ISOLATED", function () {
+            const h = document.getElementById("__yh-agent-takeover__"); if (h) h.remove();
+            try { window.__yhAgentTakeover = null; } catch (_) {}
+            return true;
+          }, []);
+        } catch (_) {}
+      }
+      return { ok: true, stealth: true, badge: true };
+    }
+    try { await chrome.action.setBadgeText({ tabId, text: "" }); } catch (_) {}
+  } catch (_) {}
   // 0.13.0：工作台开着（fxIdleOn）时把待命态带给 done/error —— 慢加载页面上页面可能还没 complete、
   // 从未收到过 idle 相位（onUpdated 才补挂），s.idle 就会是假，done 停留 1.6s 后灵动岛被隐藏而不是缩回。这里按 SW 侧真实开关兜底。
   const d = Object.assign({ phase, brandName: RUNTIME_CFG.brandName || "BrowserPilot" }, data || {});
@@ -561,6 +891,13 @@ async function ghostPreview(a) {
 
 async function activeTabId() {
   const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (t && /^https?:/i.test(t.url || "")) return t.id;
+  try {
+    const all = await chrome.tabs.query({ currentWindow: true });
+    const web = (all || []).filter((x) => x && /^https?:/i.test(x.url || ""))
+      .sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+    if (web.length) return web[0].id;
+  } catch (_) {}
   return t ? t.id : null;
 }
 async function assertWebTab(tabId) {
@@ -1071,6 +1408,24 @@ let relayFails = 0;
 // 0.16.0 可推进功能全量：批内 open/close/vision + curTab 跟随；标签组 >8 自动折叠；wait url_contains/selector；hover/drag/scroll container 帧路由；
 // verify 未变自动再探（≤1.2s）；失败自动截图（shot_fail）；snapshot pierce（chrome.debugger 读 closed shadow）；帧内元素按重要性排序并带 score。
 async function browserOp(op, a) {
+  a = a || {};
+  // v0.31.0 硬风控冷却预检：冷却期内拦截一切写入/动作/接口重放，仅放行只读感知与标签管理
+  if (["open", "tabs", "snapshot", "extract", "wait", "scroll", "vision", "close"].indexOf(op) < 0) {
+    if (!(op === "api" && String(a.action || "") === "list")) {
+      try {
+        const tid = a.tab_id || await activeTabId();
+        const tab = tid ? await chrome.tabs.get(tid) : null;
+        const host = _hostOf(tab && tab.url);
+        if (host) {
+          const cd = await getCooldownForHost(host);
+          if (cd) {
+            const sec = Math.max(1, Math.ceil((cd.until - Date.now()) / 1000));
+            return { ok: false, tab_id: tid, error: "cooldown_active", needs_human: "cooldown", cooldown: true, host, cooldown_until: cd.until, cooldown_sec: sec, cooldown_min: Math.ceil(sec / 60), message: "站点 " + host + " 处于硬风控冷却保护期（剩余 " + Math.ceil(sec / 60) + " 分钟），已暂停自动点击/输入/页面脚本执行与接口重放以防加重风控（只读快照 extract/snapshot 仍可用）。如需提前恢复，请运营在侧栏冷却卡手动确认解除。" };
+          }
+        }
+      } catch (_) {}
+    }
+  }
   // 0.7.0 Macro-Batching：一次 relay 里顺序跑多步（最多 12 步，遇错即停，聚合四段 telemetry），减少模型往返
   if (op === "do" || op === "batch") {
     const spec = a || {};
@@ -1080,17 +1435,37 @@ async function browserOp(op, a) {
     const results = [];
     let okAll = steps.length > 0;
     let curTab = null;   // 0.16.0：批内 open 的标签页自动成为后续步骤的 tab_id（close 关闭它）
+    let prevBatchActionAt = 0;
     for (let i = 0; i < steps.length; i++) {
       const s = steps[i] || {};
       if (_stopped()) { results.push({ op: String(s.op || ""), ok: false, error: "运营已停止操作", stopped: true }); okAll = false; break; }
       const sop = String(s.op || ""), sargs = Object.assign({}, s.args || {});
       if (!sargs.tab_id && curTab != null && ((sop !== "open" && sop !== "tabs") || (sop === "open" && sargs.action && sargs.action !== "goto"))) sargs.tab_id = curTab;
+      if (s.backend && !sargs.backend) sargs.backend = s.backend;
+      if (["click", "type", "key", "hover", "drag", "open"].indexOf(sop) >= 0 && prevBatchActionAt) {
+        try {
+          const btid = sargs.tab_id || curTab || 0;
+          const isSt = btid ? await isStealthTab(btid) : false;
+          const polB = await getExecPolicy();
+          const minGap = isSt ? polB.stealthPaceMs + Math.floor(Math.random() * 900) : 90 + Math.floor(Math.random() * 120);
+          const gapNow = Date.now() - prevBatchActionAt;
+          if (gapNow < minGap) await sleep(minGap - gapNow);
+        } catch (_) {}
+      }
       const r = await browserOp(sop, sargs);
+      if (["click", "type", "key", "hover", "drag", "open"].indexOf(sop) >= 0) prevBatchActionAt = Date.now();
       if (sop === "open" && r && r.ok && r.tab && r.tab.id) curTab = r.tab.id;
       if (sop === "close" && r && r.ok) curTab = null;
       const t = (r && r.telemetry) || {};
       tel.observe_ms += t.observe_ms || 0; tel.act_ms += t.act_ms || 0; tel.wait_ms += t.wait_ms || 0;
       results.push(Object.assign({ op: String(s.op || "") }, r || {}));
+      if (sop === "snapshot" && r && r.ok && r.capabilities && (r.capabilities.risk_level === "hard" || r.capabilities.hard_risk)) {
+        okAll = false;
+        const htid = curTab || sargs.tab_id;
+        const hhost = _hostOf(r.url);
+        const hcd = hhost ? await triggerCooldown(htid, hhost, r.capabilities.risk_reason || "hard_snapshot") : null;
+        return { ok: false, needs_human: "hard_risk", hard_risk: true, risk_level: "hard", error: "hard_risk_block", host: hhost, cooldown_until: hcd ? hcd.until : undefined, cooldown_sec: hcd ? Math.ceil((hcd.until - Date.now()) / 1000) : undefined, message: "页面检测到平台硬风控/限制访问提示（非普通滑块），已自动开启保护性冷却并断开调试器。请勿立即点击重试，需由运营在侧栏冷却卡确认解除。", results: results, steps_done: results.length, telemetry: { total_ms: Date.now() - t0, observe_ms: tel.observe_ms, act_ms: tel.act_ms, wait_ms: tel.wait_ms } };
+      }
       if (sop === "snapshot" && r && r.ok && r.capabilities && r.capabilities.verification_overlay) {
         okAll = false;
         return { ok: false, needs_human: "verification", message: "当前页面检测到安全验证/滑块弹层，请在页面中手动完成验证，完成后点击下方按钮继续。", results: results, steps_done: results.length, telemetry: { total_ms: Date.now() - t0, observe_ms: tel.observe_ms, act_ms: tel.act_ms, wait_ms: tel.wait_ms } };
@@ -1098,7 +1473,9 @@ async function browserOp(op, a) {
       if (!(r && r.ok)) {
         okAll = false;
         if (r && r.needs_human) {
-          return { ok: false, needs_human: r.needs_human, message: r.message || "", results: results, steps_done: results.length, telemetry: { total_ms: Date.now() - t0, observe_ms: tel.observe_ms, act_ms: tel.act_ms, wait_ms: tel.wait_ms } };
+          const nhOut = { ok: false, needs_human: r.needs_human, error: r.error || "", message: r.message || "", results: results, steps_done: results.length, telemetry: { total_ms: Date.now() - t0, observe_ms: tel.observe_ms, act_ms: tel.act_ms, wait_ms: tel.wait_ms } };
+          for (const kk of ["cooldown_until", "cooldown_sec", "cooldown_min", "host", "risk_level", "risk_reason", "hard_risk"]) { if (r[kk] !== undefined) nhOut[kk] = r[kk]; }
+          return nhOut;
         }
         // 0.21.0 透传失败子步骤的关键诊断信息（错误原因、遮挡与弹窗关闭坐标），避免上层只看到笼统的 ok=false
         const failOut = { ok: false, results: results, steps_done: results.length, telemetry: { total_ms: Date.now() - t0, observe_ms: tel.observe_ms, act_ms: tel.act_ms, wait_ms: tel.wait_ms } };
@@ -1109,6 +1486,7 @@ async function browserOp(op, a) {
           if (r.dismiss_targets) failOut.dismiss_targets = r.dismiss_targets;
           if (r.top_layer_title) failOut.top_layer_title = r.top_layer_title;
           if (r.hint) failOut.hint = r.hint;
+          for (const kk of ["cooldown_until", "cooldown_sec", "cooldown_min", "host", "risk_level", "hard_risk"]) { if (r[kk] !== undefined) failOut[kk] = r[kk]; }
         }
         return failOut;
       }
@@ -1120,6 +1498,23 @@ async function browserOp(op, a) {
   let out;
   if (_stopped()) out = { ok: false, error: "运营已停止操作", stopped: true };
   else out = await _browserOp(op, a);
+  // v0.31.0 硬风控后效触发：一旦识别硬风控/冷却锁，立即设站点冷却并断开 CDP
+  if (out && typeof out === "object" && (out.risk_level === "hard" || out.hard_risk || out.needs_human === "hard_risk" || out.error === "hard_risk_block" || (op === "snapshot" && out.capabilities && (out.capabilities.risk_level === "hard" || out.capabilities.hard_risk)))) {
+    try {
+      const tid = out.tab_id || a.tab_id || await activeTabId();
+      const tab = tid ? await chrome.tabs.get(tid) : null;
+      const host = out.host || _hostOf((tab && tab.url) || out.url || "");
+      if (host) {
+        const cd = await triggerCooldown(tid, host, out.risk_reason || "hard_risk");
+        if (cd) {
+          out.cooldown_until = cd.until;
+          out.cooldown_sec = Math.max(1, Math.ceil((cd.until - Date.now()) / 1000));
+          out.cooldown_min = Math.ceil(out.cooldown_sec / 60);
+          out.host = host;
+        }
+      }
+    } catch (_) {}
+  }
   if (out && typeof out === "object") out.telemetry = { total_ms: Date.now() - t0, observe_ms: _tel.observe_ms, act_ms: _tel.act_ms, wait_ms: _tel.wait_ms };
   return out;
 }
@@ -1304,6 +1699,7 @@ async function _browserOp(op, a) {
       // 网络环（MAIN 世界）：最近 12 条 XHR/fetch 摘要，让模型知道「点完发起了什么请求 / 哪些失败」
       let net = [];
       try { net = await inject(tabId, "MAIN", function () { return (window.__yhNetLog || []).slice(-12).map(function (e) { return { m: e.method, u: String(e.url || "").slice(0, 120), s: e.status, ms: e.ms, b: e.bytes }; }); }, []); } catch (_) {}
+      if ((!net || !net.length) && typeof NetGuard !== "undefined") { try { net = NetGuard.recent(tabId, 12) || []; } catch (_) {} }
       // 0.17.0 登录页检测：仅附带已保存账号的脱敏元数据（不含密码）
       let acctExtra = {};
       try {
@@ -1318,7 +1714,8 @@ async function _browserOp(op, a) {
         }
       } catch (_) {}
       await pageFx(tabId, "done", { label: "已读取 " + ((r && r.items || []).length) + " 个可操作元素" });
-      return Object.assign({ ok: true, tab_id: tabId, title: t.title, url: t.url }, r || {}, acctExtra, { net: net || [] });
+      const _rl = (r && r.risk_level) || (r && r.capabilities && r.capabilities.risk_level) || "none";
+      return Object.assign({ ok: true, tab_id: tabId, title: t.title, url: t.url, risk_level: _rl }, r || {}, acctExtra, { net: net || [], risk_level: _rl });
     }
     case "click": {
       const tabId = a.tab_id || await activeTabId();
@@ -1337,14 +1734,12 @@ async function _browserOp(op, a) {
       await pageFx(tabId, "start", { label: "已锁定操作目标" });
       await pageFx(tabId, "target", Object.assign({ label: (dbl ? "双击：" : "点击：") + lbl }, offsetTarget(loc.target, off)));
       await settle(tabId, { quiet_ms: 60 }, 300);
-      let r = await _act(fm ? injectAt(tabId, "click", [fm.local, "", "", "", null, null, dbl], fm.frameId)
-                           : inject(tabId, "ISOLATED", pageFn("click"), [a.index || 0, a.selector || "", a.text || "", a.near || "", cx, cy, dbl]));
+      let r = await _act(await dispatchClickAction(tabId, fm, a, cx, cy, dbl, off));
       if (!r) r = { ok: false, error: fm ? "frame_unavailable" : "page_unavailable" };
       // 0.21.1 瞬时遮挡安全重试（首点因被遮挡未派发任何事件，零重复点击风险）：仅对非弹窗/非风控的短暂遮挡重试 1 次
       if (r && !r.ok && r.covered && !r.needs_human && !r.dismiss_targets && !a.no_retry && !_stopped()) {
         await _wait(350);
-        const rc = await _act(fm ? injectAt(tabId, "click", [fm.local, "", "", "", null, null, dbl], fm.frameId)
-                                 : inject(tabId, "ISOLATED", pageFn("click"), [a.index || 0, a.selector || "", a.text || "", a.near || "", cx, cy, dbl]));
+        const rc = await _act(await dispatchClickAction(tabId, fm, a, cx, cy, dbl, off));
         if (rc) { r = rc; if (r.ok) r.cover_retried = true; }
       }
       if (locRetries) r.loc_retries = locRetries;
@@ -1412,7 +1807,7 @@ async function _browserOp(op, a) {
       if (!keyName) return { ok: false, error: "key_required" };
       const pre = await _probe(tabId, 0);
       await pageFx(tabId, "start", { label: "按键：" + keyName });
-      const r0 = await _act(inject(tabId, "ISOLATED", pageFn("key"), [keyName, Array.isArray(a.modifiers) ? a.modifiers : [], a.index || 0, a.selector || ""]));
+      const r0 = await _act(await dispatchKeyAction(tabId, a, keyName));
       let r = r0 || { ok: false, error: "page_unavailable" };
       if (a.wait_ms) await _wait(Math.min(Number(a.wait_ms) || 0, 5000)); else await settle(tabId, { quiet_ms: 100 }, 500);
       if (r && r.ok) r = await _attachVerify(tabId, pre, r, false, 0);
@@ -1470,14 +1865,12 @@ async function _browserOp(op, a) {
       await pageFx(tabId, "target", Object.assign({ label: "输入：" + (loc.target.text || loc.target.tag), typing: true }, offsetTarget(loc.target, off)));
       await settle(tabId, { quiet_ms: 60 }, 300);
       const allowPass = (a.allow_password !== undefined) ? !!a.allow_password : ((await getAccountStore()).allowPasswordAutoFill !== false);
-      let r = await _act(fm ? injectAt(tabId, "type", [fm.local, "", "", a.text, !!a.submit, a.clear !== false, "", allowPass], fm.frameId)
-                           : inject(tabId, "ISOLATED", pageFn("type"), [a.index || 0, a.selector || "", a.locate_text || "", a.text, !!a.submit, a.clear !== false, a.near || "", allowPass]));
+      let r = await _act(await dispatchTypeAction(tabId, fm, a, allowPass, true));
       if (!r) r = { ok: false, error: fm ? "frame_unavailable" : "page_unavailable" };
       if (locResT.locRetries) r.loc_retries = locResT.locRetries;
       if (r && r.ok && !r.blocked && (r.value_ok === false || r.text_ok === false) && !_stopped() && !a.no_retry) {
         await _wait(250);
-        const rRetry = await _act(fm ? injectAt(tabId, "type", [fm.local, "", "", a.text, false, true, "", allowPass], fm.frameId)
-                                     : inject(tabId, "ISOLATED", pageFn("type"), [a.index || 0, a.selector || "", a.locate_text || "", a.text, false, true, a.near || "", allowPass]));
+        const rRetry = await _act(await dispatchTypeAction(tabId, fm, Object.assign({}, a, { submit: false }), allowPass, false));
         if (rRetry && rRetry.ok) { r = Object.assign({}, rRetry, { type_retried: true }); if (locResT.locRetries) r.loc_retries = locResT.locRetries; }
       }
       if (a.wait_ms) await _wait(Math.min(a.wait_ms, 5000));
@@ -1772,9 +2165,49 @@ async function _browserOp(op, a) {
         if (act === "list") return { ok: true, templates: await window.__yhApiSenseApi.listTemplates(payload.url_contains || payload.query || "") };
         return await window.__yhApiSenseApi.replay(payload || {});
       };
-      // async function in MAIN world via executeScript func (no string eval, supports return + await natively)
-      const res = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: fnMain, args: [action, a || {}] });
-      const r = res && res[0] ? res[0].result : null;
+      let r = null;
+      const isStealth = await isStealthTab(tabId).catch(() => false);
+      if (!isStealth) {
+        try {
+          const res = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: fnMain, args: [action, a || {}] });
+          r = res && res[0] ? res[0].result : null;
+        } catch (_) {}
+      } else {
+        r = { ok: false, error: "api_sense_not_ready" };
+      }
+      if ((action === "list" && (!r || !r.ok)) || (action === "replay" && (!r || r.error === "api_sense_not_ready" || r.error === "template_not_found"))) {
+        if (typeof NetGuard !== "undefined") {
+          if (action === "list") {
+            r = { ok: true, templates: NetGuard.list(tabId, a.url_contains || a.query || ""), source: "webRequest" };
+          } else {
+            const pol = await getExecPolicy();
+            const rpm = NetGuard.ratePerMin(tabId);
+            if (rpm >= Number(pol.quotaPerMin || 180)) {
+              r = { ok: false, error: "quota_guard", message: "过去 60 秒该页面已发出 " + rpm + " 次请求（配额护栏 " + (pol.quotaPerMin || 180) + "/min），已自动暂停重放以防触发风控；请调大间隔 interval_ms 或稍后再试。" };
+            } else {
+              const tpl = NetGuard.getTemplateForRun(tabId, a || {});
+              if (!tpl) {
+                const qLower = String(a.url_contains || a.query || "").toLowerCase();
+                const recentBad = qLower && NetGuard.recent(tabId, 30).some((x) => String(x.u || "").toLowerCase().includes(qLower) && !NetGuard.isReadOnlyTemplate(x.method, "http://local" + String(x.u || "").replace(/^https?:\/\/[^/]+/i, "")));
+                if (recentBad) {
+                  r = { ok: false, error: "not_readonly_template", message: "匹配到的请求属于非只读/写操作接口（URL 含写入动作或非查询请求），已拒绝重放。" };
+                } else {
+                  r = r && r.error !== "api_sense_not_ready" ? r : { ok: false, error: "template_not_found", message: "未捕获到匹配的分页请求模板；请先在该页手动翻一页。" };
+                }
+              } else if (!NetGuard.isReadOnlyTemplate(tpl.method, tpl.url)) {
+                r = { ok: false, error: "not_readonly_template", message: "该模板非只读查询接口，已拒绝重放" };
+              } else if (tpl.method === "POST" && a.allow_post !== true) {
+                r = { ok: false, error: "post_requires_allow", message: "POST 模板重放需显式传 allow_post=true（且必须为只读查询接口）" };
+              } else {
+                try {
+                  const pagesOut = await inject(tabId, "ISOLATED", NetGuard.replayInPageFn, [tpl, Object.assign({}, a || {})]);
+                  r = Object.assign({}, pagesOut || { ok: false, error: "replay_no_result" }, { transport: "webRequest+isolated" });
+                } catch (e) { r = { ok: false, error: "replay_inject_error", message: String((e && e.message) || e) }; }
+              }
+            }
+          }
+        }
+      }
       return r && typeof r === "object" ? Object.assign({ tab_id: tabId }, r) : { ok: false, error: "api_replay_no_result" };
     }
     case "replay_step": {
@@ -1804,16 +2237,19 @@ async function _browserOp(op, a) {
       const t = await assertWebTab(tabId);
       await followTab(tabId, "截图识别");
       try { await chrome.tabs.update(tabId, { active: true }); await sleep(120); } catch (_) {}
-      await pageFx(tabId, "start", { label: "正在截图并标注可点击元素", thinking: true });
+      const _stealthV = await isStealthTab(tabId);
+      if (!_stealthV) await pageFx(tabId, "start", { label: "正在截图并标注可点击元素", thinking: true });
       // 0.15.0 跨域帧接着主帧画编号：全局编号连续，_frameMap 记录帧内 local 编号供 click/type 路由；
       // 总 marks 不超过 max_marks：有跨域帧可点元素时主帧最多拿 75%，余下留给各帧（dense 页也能在截图上看到帧内按钮）
       const maxAll = Math.max(1, Math.min(Number(a.max_marks || 24) || 24, 60));
+      let m = { ok: true, marks: [], count: 0, total: 0, unmarked: 0, stealth_no_marks: true }, frameCount = 0;
+      if (!_stealthV) {
       let frames = [];
       try { frames = await _observe(frameItemsReady(tabId, 60, _knownFrames(tabId))); } catch (_) {}
       const framesWithItems = (frames || []).filter((fr) => (fr.items || []).length);
       const mainMax = framesWithItems.length ? Math.max(1, Math.ceil(maxAll * 0.75)) : maxAll;
-      const m = await _observe(inject(tabId, "ISOLATED", pageFn("marks"), [mainMax]));
-      let frameMarks = [], frameCount = 0;
+      m = await _observe(inject(tabId, "ISOLATED", pageFn("marks"), [mainMax]));
+      let frameMarks = [];
       if (m && m.ok) {
         let base = ((m && m.marks) || []).length;
         const map = _frameMap[tabId] = {};
@@ -1830,11 +2266,12 @@ async function _browserOp(op, a) {
       }
       if (frameMarks.length) { m.marks = ((m && m.marks) || []).concat(frameMarks); m.count = m.marks.length; }
       m.frames = frameCount;
+      }
       await sleep(60);
       let dataUrl = "";
       try { dataUrl = await chrome.tabs.captureVisibleTab(t.windowId, { format: "jpeg", quality: 58 }); } catch (_) {}
-      await marksClearAll(tabId);
-      await pageFx(tabId, dataUrl ? "done" : "error", { label: dataUrl ? "已截图并标注 " + (((m && m.marks) || []).length) + " 个元素" : "截图失败" });
+      if (!_stealthV) await marksClearAll(tabId);
+      if (!_stealthV) await pageFx(tabId, dataUrl ? "done" : "error", { label: dataUrl ? "已截图并标注 " + (((m && m.marks) || []).length) + " 个元素" : "截图失败" });
       if (!dataUrl) return { ok: false, error: "截图失败（页面不可见或受限）", tab_id: tabId };
       return { ok: true, tab_id: tabId, title: t.title, url: t.url, image: dataUrl, marks: (m && m.marks) || [], total: (m && m.total) || 0, unmarked: (m && m.unmarked) || 0, frames: (m && m.frames) || 0, vw: (m && m.vw) || undefined, vh: (m && m.vh) || undefined };
     }
@@ -1979,6 +2416,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     switch (msg.type) {
       case "ping": return { ok: true, t: Date.now(), relay: relayOn };
       case "ensureClientId": return { ok: true, clientId: await clientId() };
+      case "getCooldowns": return { ok: true, cooldowns: await listCooldowns() };
+      case "syncApiSense": return await syncApiSenseScript();
+      case "clearCooldown": await clearCooldown(String(msg.host || "")); return { ok: true, host: String(msg.host || "") };
+      case "cdpStatus": return typeof CdpInput !== "undefined" ? CdpInput.status(msg.tab_id) : { sessions: [] };
+      case "stealthCheck": return { ok: true, stealth: await isStealthUrl(String(msg.url || "")) };
       case "openSidePanel": {
         // 用户手势（页面上的点击）只随这条消息传到 onMessage 的同步栈内：
         // sidePanel.open() 必须是本分支的第一件事，之前任何 await（storage.set / sendMessage /
@@ -2058,7 +2500,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 async function pageContext() {
-  const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const _tid = await activeTabId();
+  const t = _tid != null ? await chrome.tabs.get(_tid).catch(() => null) : null;
   if (!t) return {};
   const url = t.url || "";
   const ctx = { url, title: t.title || "", tab_id: t.id };   // tab_id 给侧栏定位幽灵预览用；服务端不读

@@ -88,7 +88,7 @@
     for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
     return (h >>> 0).toString(36);
   }
-  window.__yhOpsPageApi2026 = function pageOperation(op, a, b, c, d, e, f, g, h) {
+  window.__yhOpsPageApi2026 = async function pageOperation(op, a, b, c, d, e, f, g, h) {
     function winOf(el) { try { return (el.ownerDocument && el.ownerDocument.defaultView) || window; } catch (_) { return window; } }
     function vis(el) { const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false; const s = winOf(el).getComputedStyle(el); return s.visibility !== "hidden" && s.display !== "none" && s.opacity !== "0"; }
     // 0.13.0 控件标签按语义取值：select/复选/单选优先 aria-label / 关联 label 文本（原生 value 的 "on" 与全部选项拼接都不是名字），
@@ -488,10 +488,16 @@
           if (/baxia-dialog|baxia-punish|mask|overlay|wrapper/i.test(cls) && String(c.tagName) === "DIV" && cr.width > r.width * 0.95) continue;
           return true;
         }
-        // Div-drawn click puzzles / text-only challenge prompts: require challenge instruction wording AND multiple visible child blocks
-        if (tx0 && tx0.length <= 320 && /拖动|向右滑|按住滑|点选|请点击.*字|选择所有|拼[图块]|drag the|click all|select all|slide to verify/i.test(tx0)) {
-          if (/验证成功|已通过/.test(tx0)) return false;
-          const kids = box.querySelectorAll("div, span, button, li");
+        // Div-drawn / text-instruction verification dialogs (including cross-origin slider iframe not yet painted):
+        // 对话框容器（role=dialog 或 baxia/nc/geetest 容器）且含明确滑块/验证指令、无“验证成功”残留字样、尺寸足够 → 活体滑块弹层
+        const isDlgBox = box.getAttribute("role") === "dialog" || /baxia-dialog|baxia-punish|nc_wrapper|geetest|slide-verify/i.test(String(box.className || ""));
+        const txNoPass = tx0 && !/验证成功|验证通过|已通过验证|已完成验证/i.test(tx0);
+        if (isDlgBox && txNoPass && r.width >= 160 && r.height >= 80 && tx0.length <= 400 && /拖动滑块|请拖动|向右滑|按住滑|滑动验证|滑动完成|安全验证|拼图|点选|请点击.*字|drag the|click all|slide to verify/i.test(tx0)) {
+          return true;
+        }
+        // 其它自绘拼图/文字点选提示：要求挑战指令文案且至少多个可见子块（含 <p>）
+        if (txNoPass && tx0.length <= 320 && /拖动|向右滑|按住滑|点选|请点击.*字|选择所有|拼[图块]|drag the|click all|select all|slide to verify/i.test(tx0)) {
+          const kids = box.querySelectorAll("div, span, button, li, p");
           let visibleBlocks = 0;
           for (let j = 0; j < Math.min(kids.length, 30); j++) {
             const k = kids[j], kr = k.getBoundingClientRect();
@@ -587,7 +593,10 @@
       } catch (_) {}
       const out = { open_shadow: openShadow, iframes: total, cross_origin_iframes: cross, roots: rootCount, hints, sensitive };
       if (topLayer) out.top_layer = topLayer;
-      if (verifyOverlay) out.verification_overlay = true;
+      const _risk = _detectRiskLevel();
+      if (verifyOverlay && _risk.level !== "hard") out.verification_overlay = true;
+      if (_risk.level === "hard") { out.risk_level = "hard"; out.hard_risk = true; if (_risk.reason) out.risk_reason = _risk.reason; hints.push("页面检测到平台硬风控/限制访问提示（非普通滑块），禁止继续点击，需进入冷却保护"); }
+      else out.risk_level = verifyOverlay ? "soft" : (_risk.level || "none");
       return out;
     }
     // 0.12.0 主内容打分：文字量 × (1 - 链接密度惩罚)，语义标签加权；不再依赖 120 字阈值
@@ -1140,39 +1149,193 @@
       if (p.healed) lo.healed = true;
       return lo;
     }
-    if (op === "click") {
+    // ===== v0.31.0 L1 拟人化 DOM 执行层 + CDP 坐标预测量 + 软硬风控分级 =====
+    function _yr(min, max) { return min + Math.random() * (max - min); }
+    function _ysleep(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
+
+    function _yrPoint(r) {
+      // 避开正中 50%/正点：落在 32%~68% 且带微小二次随机偏移
+      const fx = 0.32 + Math.random() * 0.36, fy = 0.32 + Math.random() * 0.36;
+      return { x: r.x + r.width * fx, y: r.y + r.height * fy };
+    }
+
+    function _ypDispatchClickAsync(el, cx, cy, dbl) {
+      return (async function () {
+        const t0 = performance.now();
+        const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
+        const ox = Math.max(6, Math.min(vw - 6, cx + (Math.random() < 0.5 ? -1 : 1) * _yr(14, 38)));
+        const oy = Math.max(6, Math.min(vh - 6, cy + (Math.random() < 0.5 ? -1 : 1) * _yr(10, 28)));
+        const startEl = document.elementFromPoint(cx, cy) || el;
+        for (let k = 0; k < 3; k++) {
+          const t = (k + 1) / 4;
+          const px = ox + (cx - ox) * t, py = oy + (cy - oy) * t + Math.sin(t * Math.PI) * _yr(-3, 3);
+          const mo = { bubbles: true, cancelable: true, composed: true, view: winOf(el), clientX: px, clientY: py, button: 0, buttons: 0 };
+          try { startEl.dispatchEvent(new MouseEvent("mousemove", mo)); } catch (_) {}
+          await _ysleep(_yr(8, 18));
+        }
+        function _evs(target, cx2, cy2) {
+          const o = { bubbles: true, cancelable: true, composed: true, view: winOf(el), clientX: cx2, clientY: cy2, button: 0 };
+          const po = { bubbles: true, cancelable: true, composed: true, view: winOf(el), clientX: cx2, clientY: cy2, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", isPrimary: true };
+          const roundPos = (ev) => { try { Object.defineProperty(ev, "clientX", { value: Math.round(cx2), configurable: true }); Object.defineProperty(ev, "clientY", { value: Math.round(cy2), configurable: true }); } catch (_) {} return ev; };
+          return { target, o, po, roundPos };
+        }
+        function fireDown(target, cx2, cy2) {
+          const E = _evs(target, cx2, cy2);
+          try { E.target.dispatchEvent(new PointerEvent("pointerover", E.po)); } catch (_) {}
+          E.target.dispatchEvent(E.roundPos(new MouseEvent("mouseover", E.o)));
+          try { E.target.dispatchEvent(E.roundPos(new PointerEvent("pointerdown", E.po))); } catch (_) {}
+          E.target.dispatchEvent(E.roundPos(new MouseEvent("mousedown", E.o)));
+          try { if (typeof target.focus === "function") target.focus({ preventScroll: true }); } catch (_) {}
+        }
+        function fireUp(target, detail, cx2, cy2) {
+          const E = _evs(target, cx2, cy2);
+          try { E.target.dispatchEvent(new PointerEvent("pointerup", Object.assign({}, E.po, { buttons: 0 }))); } catch (_) {}
+          E.target.dispatchEvent(E.roundPos(new MouseEvent("mouseup", Object.assign({}, E.o, { detail: detail || 1 }))));
+          E.target.dispatchEvent(E.roundPos(new MouseEvent("click", Object.assign({}, E.o, { detail: detail || 1 }))));
+        }
+        const pressMs = Math.round(_yr(55, 115));
+        fireDown(el, cx, cy);
+        await _ysleep(pressMs);
+        const upTarget = el.isConnected ? el : (document.elementFromPoint(cx, cy) || el);
+        fireUp(upTarget, 1, cx, cy);
+        if (dbl === true) {
+          await _ysleep(_yr(70, 115));
+          const t2El = el.isConnected ? el : (document.elementFromPoint(cx, cy) || el);
+          fireDown(t2El, cx, cy);
+          await _ysleep(Math.round(_yr(50, 90)));
+          fireUp(t2El, 2, cx, cy);
+          try { t2El.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, composed: true, view: winOf(el), clientX: Math.round(cx), clientY: Math.round(cy), detail: 2 })); } catch (_) {}
+        }
+        return { press_ms: pressMs, total_ms: Math.round(performance.now() - t0) };
+      })();
+    }
+
+    function _ypHasSoftVerify() {
+      try {
+        for (const box of document.querySelectorAll(".baxia-dialog,.geetest_panel,.yidun_modal,[class*='verify-dialog'],[class*='slider-verify'],iframe[src*='captcha'],iframe[src*='verify']")) {
+          if (vis(box) && (String(box.tagName).toUpperCase() === "IFRAME" ? _ovLiveContent(box) : isVerifyOverlay(box))) return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function _ypRiskLevel() {
+      if (_detectRiskLevel().level === "hard") return "hard";
+      return _ypHasSoftVerify() ? "soft" : "none";
+    }
+
+    function _resolveTypeTarget(a, b, c, g, h) {
+      const p = pick(a, b, c, g); if (!p) return { ok: false, error: "not_found" };
+      let el = p.el;
+      const anchor = p.anchor;
+      const isEditable = (n) => {
+        if (!n || !n.tagName) return false;
+        const tg = n.tagName.toLowerCase();
+        return tg === "input" || tg === "textarea" || tg === "select" || !!n.isContentEditable;
+      };
+      if (!isEditable(el)) {
+        let inner = null;
+        try {
+          if (el.tagName && el.tagName.toLowerCase() === "label") {
+            inner = el.control || (el.htmlFor ? el.ownerDocument.getElementById(el.htmlFor) : null);
+          }
+          if (!inner && el.querySelector) {
+            inner = el.querySelector("input:not([type=hidden]):not([disabled]),textarea:not([disabled]),select:not([disabled]),[contenteditable='true'],[contenteditable='']");
+          }
+          if (!inner && el.closest) {
+            const wrap = el.closest(".next-input,.ant-input-affix-wrapper,.ant-select,.el-input,[class*='input'],[class*='search']");
+            if (wrap && wrap.querySelector) inner = wrap.querySelector("input:not([type=hidden]):not([disabled]),textarea:not([disabled]),select:not([disabled]),[contenteditable='true']");
+          }
+        } catch (_) {}
+        if (inner && isEditable(inner)) el = inner;
+        else return { ok: false, error: "not_editable", tag: String((el.tagName || "").toLowerCase()), target: desc(el, 0), anchor, hint: "目标不是可输入控件，请定位内部的 input 或 textarea" };
+      }
+      if ((el.tagName || "").toLowerCase() === "input" && (el.type || "").toLowerCase() === "file") {
+        return { ok: false, blocked: true, reason: "file_input", target: desc(el, 0), anchor, note: "文件选择框需人工手动选择文件" };
+      }
+      const isPassInput = (el.tagName || "").toLowerCase() === "input" && (el.type === "password" || /pass|pwd/i.test(el.name || ""));
+      if (isPassInput && !h) {
+        return { ok: false, blocked: true, reason: "password_field", target: desc(el, 0), anchor, note: "密码框未放开自动填写策略" };
+      }
+      return { ok: true, el, anchor, healed: !!p.healed, is_password: isPassInput };
+    }
+
+    function _detectRiskLevel() {
+      try {
+        const url = String(location.href || "");
+        // URL punish / 滑块处罚链（阿里 _____tmd_____/punish 属会话级风控硬信号）
+        if (/_____tmd_____/i.test(url) || /[?&/]punish(?:[?=&/]|$)/i.test(url)) {
+          return { level: "hard", reason: "punish_url" };
+        }
+        // 检查可见弹层 / 提示层 / 页面顶部安全提示：硬风控特征短语 vs 软滑块特征短语
+        const cand = [];
+        try {
+          const tl = detectTopLayer();
+          if (tl) cand.push(tl);
+        } catch (_) {}
+        try {
+          document.querySelectorAll("[role='alert'],[role='dialog'],.baxia-dialog,.next-dialog,.ant-modal,.el-dialog,div[class*='modal'],div[class*='dialog']").forEach((el) => {
+            if (cand.length < 16 && vis(el)) cand.push(el);
+          });
+        } catch (_) {}
+        for (const box of cand) {
+          if (!box || !vis(box)) continue;
+          const tx = String(box.innerText || "").replace(/\s+/g, " ").trim();
+          if (!tx || tx.length > 900) continue;
+          // 硬风控：限制访问、安全提示（非验证引导）、账号/IP 异常访问行为
+          if (/(?:【\s*安全提示\s*】|安全提示\s*[：:]).*(?:限制访问|异常访问|存在风险|访问行为)/.test(tx) ||
+              /限制访问[：:]/.test(tx) ||
+              /异常访问行为/.test(tx) ||
+              /(?:账号|账户).*(?:存在风险|安全限制|被限制登录)/.test(tx) && !/滑块|拖动|向右/.test(tx)) {
+            return { level: "hard", reason: tx.slice(0, 60) };
+          }
+        }
+        // 页面顶部横幅式安全提示（非 dialog 角色也覆盖）
+        try {
+          const bodyTop = String(document.body ? (document.body.innerText || "").slice(0, 1600) : "").replace(/\s+/g, " ");
+          if (/(?:【\s*安全提示\s*】|安全提示\s*[：:]).*(?:限制访问|异常访问)/.test(bodyTop) || /限制访问[：:]/.test(bodyTop)) {
+            const m = bodyTop.match(/(?:【\s*安全提示\s*】|限制访问[：:])[^。！\n]{0,60}/);
+            return { level: "hard", reason: (m ? m[0] : "限制访问").slice(0, 60) };
+          }
+        } catch (_) {}
+      } catch (_) {}
+      return { level: "none", reason: "" };
+    }
+
+    function _measureClickCommon(a, b, c, d, e, f) {
       const p = (e != null && f != null && !a && !b && !c && !d) ? pickAt(e, f) : pick(a, b, c, d);
       if (!p) return { ok: false, error: "not_found" };
       const el = p.el;
+      // 硬风控页面上拒绝一切点击（不给风险分叠加）
+      const hr0 = _detectRiskLevel();
+      if (hr0.level === "hard") {
+        return { ok: false, error: "hard_risk_block", needs_human: "hard_risk", hard_risk: true, risk_level: "hard", risk_reason: hr0.reason, target: desc(el, 0), message: "页面检测到平台硬风控/限制访问提示（" + hr0.reason.slice(0, 40) + "），已停止自动点击。" };
+      }
       if (p.anchor !== "coord") el.scrollIntoView({ block: "center", inline: "center" });
       const r = el.getBoundingClientRect();
-      let cx = p.anchor === "coord" ? Number(p.x) : (r.x + r.width / 2);
-      let cy = p.anchor === "coord" ? Number(p.y) : (r.y + r.height / 2);
-      let altPoint = false;
+      const rp = p.anchor === "coord" ? { x: Number(p.x), y: Number(p.y) } : _yrPoint(r);
+      let cx = rp.x, cy = rp.y, altPoint = false;
       if (p.anchor !== "coord") {
-        const cov = isCovered(el, cx, cy);   // 0.14.0 遮挡检测（弹层/遮罩压在上面）
+        const cov = isCovered(el, cx, cy);
         if (cov) {
-          // 0.19.1 被风控/人机验证遮罩挡住时立刻标记 needs_human 交人工，绝不引导模型尝试关闭或绕过
-          if (isVerifyOverlay(cov)) {
+          const covRisk = _detectRiskLevel();
+          if (covRisk.level === "hard" || isVerifyOverlay(cov)) {
+            if (covRisk.level === "hard") {
+              return { ok: false, error: "hard_risk_block", needs_human: "hard_risk", hard_risk: true, risk_level: "hard", risk_reason: covRisk.reason || label(cov).slice(0, 40), covered: true, target: desc(el, 0), message: "目标被平台硬风控提示遮挡（非普通滑块），已停止点击并进入保护策略。" };
+            }
             return {
-              ok: false,
-              error: "verification_overlay",
-              covered: true,
-              needs_human: "verification",
-              by: short(cov),
-              by_text: label(cov).slice(0, 30),
-              target: desc(el, 0),
-              anchor: p.anchor,
+              ok: false, error: "verification_overlay", covered: true, needs_human: "verification",
+              by: short(cov), by_text: label(cov).slice(0, 30), target: desc(el, 0), anchor: p.anchor,
               message: "页面弹出风控/安全验证弹层（" + short(cov) + "），请在当前页面手动完成验证，完成后点击「已完成验证 · 继续任务」。"
             };
           }
-          // 0.21.1 局部遮挡多点探针：若只是小角标/局部悬浮块挡住中心（非全屏遮罩），尝试元素内部 4 个偏心可见点
           try {
             const win = winOf(el), vw = win.innerWidth || innerWidth || 1280, vh = win.innerHeight || innerHeight || 800;
             const cr = cov.getBoundingClientRect ? cov.getBoundingClientRect() : null;
             const isLocalObstacle = !cr || (cr.width < vw * 0.85 || cr.height < vh * 0.85);
             if (isLocalObstacle && r.width >= 24 && r.height >= 16) {
-              for (const [fx, fy] of [[0.2, 0.5], [0.8, 0.5], [0.5, 0.2], [0.5, 0.8]]) {
+              const cands = [[0.26, 0.44], [0.74, 0.56], [0.56, 0.28], [0.44, 0.72], [0.32, 0.62]];
+              for (const [fx, fy] of cands) {
                 const px = r.x + r.width * fx, py = r.y + r.height * fy;
                 if (px < 0 || py < 0 || px > vw || py > vh) continue;
                 if (!isCovered(el, px, py)) { cx = px; cy = py; altPoint = true; break; }
@@ -1180,7 +1343,6 @@
             }
           } catch (_) {}
           if (!altPoint) {
-            // 被挡住时不派发任何事件，避免点错元素（比如遮罩/弹层本身）；把挡住它的元素和顶层弹层关闭目标告诉调用方
             const tl = detectTopLayer();
             const dismiss = findDismissTargets(tl, cov);
             const cb = { ok: false, error: "covered", covered: true, by: short(cov), by_text: label(cov).slice(0, 30), target: desc(el, 0), anchor: p.anchor };
@@ -1195,29 +1357,72 @@
           }
         }
       }
-      const o = { bubbles: true, cancelable: true, composed: true, view: winOf(el), clientX: cx, clientY: cy, button: 0 };
-      const po = { bubbles: true, cancelable: true, composed: true, view: winOf(el), clientX: o.clientX, clientY: o.clientY, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", isPrimary: true };
-      const fireClick = () => {
-        try { el.dispatchEvent(new PointerEvent("pointerover", po)); } catch (_) {}
-        el.dispatchEvent(new MouseEvent("mouseover", o));
-        try { el.dispatchEvent(new PointerEvent("pointerdown", po)); } catch (_) {}
-        el.dispatchEvent(new MouseEvent("mousedown", o));
-        try { if (typeof el.focus === "function") el.focus({ preventScroll: true }); } catch (_) {}
-        try { el.dispatchEvent(new PointerEvent("pointerup", Object.assign({}, po, { buttons: 0 }))); } catch (_) {}
-        el.dispatchEvent(new MouseEvent("mouseup", o));
-        el.dispatchEvent(new MouseEvent("click", o));
-      };
-      fireClick();
-      if (g === true) {
-        fireClick();
-        el.dispatchEvent(new MouseEvent("dblclick", Object.assign({}, o, { detail: 2 })));
+      return { ok: true, el, cx, cy, altPoint, anchor: p.anchor, healed: p.healed, desc: desc(el, 0) };
+    }
+
+    if (op === "measure_click") {
+      const m = _measureClickCommon(a, b, c, d, e, f);
+      if (!m.ok) return m;
+      return { ok: true, x: Math.round(m.cx * 10) / 10, y: Math.round(m.cy * 10) / 10, target: m.desc, anchor: m.anchor, risk_level: _ypRiskLevel(), alt_point: m.altPoint || undefined, healed: m.healed || undefined };
+    }
+    if (op === "measure_type") {
+      const hrT = _detectRiskLevel();
+      if (hrT.level === "hard") {
+        return { ok: false, error: "hard_risk_block", needs_human: "hard_risk", hard_risk: true, risk_level: "hard", risk_reason: hrT.reason, message: "页面存在硬风控提示，已暂停输入。" };
       }
-      const out = { ok: true, target: desc(el, 0), anchor: p.anchor };
-      if (p.anchor === "coord" || altPoint) { out.target.x = Math.round(cx); out.target.y = Math.round(cy); }
-      if (altPoint) out.alt_point = true;
-      if (g === true) out.double = true;
-      if (p.healed) out.healed = true;
-      return out;
+      const t = _resolveTypeTarget(a, b, c, g, h);
+      if (!t.ok) return t;
+      const el = t.el;
+      el.scrollIntoView({ block: "center", inline: "center" });
+      const r = el.getBoundingClientRect();
+      const rp = _yrPoint(r);
+      const tag = (el.tagName || "").toLowerCase();
+      const kind = tag === "select" ? "select" : ((tag === "input" && (el.type === "checkbox" || el.type === "radio")) ? "check" : "text");
+      return { ok: true, kind, x: Math.round(rp.x * 10) / 10, y: Math.round(rp.y * 10) / 10, is_password: t.is_password, target: desc(el, 0), anchor: t.anchor, healed: t.healed || undefined };
+    }
+    if (op === "read_type_value") {
+      // a=index b=selector c=locate_text d=near e=expected_text f=is_password
+      let el = null;
+      const ae = document.activeElement;
+      const aeEditable = ae && (ae.isContentEditable || ae.tagName === "INPUT" || ae.tagName === "TEXTAREA");
+      if (aeEditable && (!a && !b && !c)) el = ae;
+      if (!el && aeEditable && b) {
+        try { if (ae.matches && ae.matches(String(b))) el = ae; } catch (_) {}
+      }
+      if (!el) { try { const p = pick(a, b, c, d); if (p && p.el) el = p.el; } catch (_) {} }
+      if (!el) el = ae;
+      if (!el) return { ok: false, error: "no_active_element" };
+      const isCE = !!el.isContentEditable;
+      const cur = String(isCE ? (el.textContent || "") : (el.value != null ? el.value : ""));
+      if (f) {
+        // 密码不回传内容，仅比对长度一致
+        return { ok: true, value_ok: cur.length === String(e || "").length, len: cur.length };
+      }
+      if (isCE) return { ok: true, text_ok: !e || cur.indexOf(String(e).slice(0, 20)) >= 0, len: cur.length };
+      return { ok: true, value_ok: cur === String(e != null ? e : ""), len: cur.length };
+    }
+    if (op === "measure_key") {
+      const hrK = _detectRiskLevel();
+      if (hrK.level === "hard") {
+        return { ok: false, error: "hard_risk_block", needs_human: "hard_risk", hard_risk: true, risk_level: "hard", risk_reason: hrK.reason };
+      }
+      if (c || d) {
+        const p = pick(c || 0, d || "", "", "");
+        if (p && p.el) { try { p.el.focus({ preventScroll: true }); } catch (_) {} }
+      }
+      return { ok: true };
+    }
+    if (op === "click") {
+      const m = _measureClickCommon(a, b, c, d, e, f);
+      if (!m.ok) return m;
+      return _ypDispatchClickAsync(m.el, m.cx, m.cy, g === true).then(function (r) {
+        const out = { ok: true, backend: "dom", humanized: true, press_ms: r.press_ms, total_ms: r.total_ms, target: m.desc, anchor: m.anchor, risk_level: _ypRiskLevel() };
+        out.target = Object.assign({}, out.target, { x: Math.round(m.cx), y: Math.round(m.cy) });
+        if (m.altPoint) out.alt_point = true;
+        if (g === true) out.double = true;
+        if (m.healed) out.healed = true;
+        return out;
+      });
     }
     if (op === "click_fallback") {
       // 0.21.1 点击未生效时的安全升级策略：mode="native"（原生 focus+click / 祖先可点控件）| "coord_native"（坐标命中节点原生 click）
@@ -1321,75 +1526,129 @@
       return out;
     }
     if (op === "type") {
-      const p = pick(a, b, c, g); if (!p) return { ok: false, error: "not_found" };
-      let el = p.el;
-      const anchor = p.anchor;
-      const isEditable = (n) => {
-        if (!n || !n.tagName) return false;
-        const tg = n.tagName.toLowerCase();
-        return tg === "input" || tg === "textarea" || tg === "select" || !!n.isContentEditable;
+      const hrTy = _detectRiskLevel(); if (hrTy.level === "hard") return { ok: false, error: "hard_risk_block", needs_human: "hard_risk", hard_risk: true, risk_level: "hard", risk_reason: hrTy.reason, message: "页面存在平台硬风控提示，已暂停输入。" };
+      const tTy = _resolveTypeTarget(a, b, c, g, h);
+      if (!tTy.ok) return tTy;
+      const elTy = tTy.el;
+      const anchorTy = tTy.anchor;
+      const tagTy = String(elTy.tagName || "").toLowerCase();
+      const preTy = { target: desc(elTy, 0), anchor: anchorTy };
+      if (tTy.healed) preTy.healed = true;
+      if (tagTy === "select") {
+        const opts = Array.from(elTy.options), v = String(d);
+        const o = opts.find((x) => x.value === v) || opts.find((x) => (x.text || "").trim() === v.trim()) || opts.find((x) => (x.text || "").includes(v));
+        if (!o) return { ok: false, error: "option_not_found", options: opts.map((x) => ({ value: x.value, text: x.text })).slice(0, 50) };
+        elTy.value = o.value; elTy.dispatchEvent(new Event("input", { bubbles: true })); elTy.dispatchEvent(new Event("change", { bubbles: true }));
+        return Object.assign(preTy, { ok: true, selected: { value: o.value, text: o.text }, value_ok: elTy.value === o.value });
+      }
+      if ((tagTy === "input" || tagTy === "textarea") && (elTy.type === "checkbox" || elTy.type === "radio")) {
+        const want = d === true || d === "true" || d === "1" || d === "on";
+        elTy.checked = want; elTy.dispatchEvent(new Event("input", { bubbles: true })); elTy.dispatchEvent(new Event("change", { bubbles: true }));
+        return Object.assign(preTy, { ok: true, checked: elTy.checked, value_ok: elTy.checked === want });
+      }
+      // L1 拟人化文本输入：原生鼠标点击聚焦 + 可选清空 + 逐字符 input 事件 + 随机击键间隔
+      elTy.scrollIntoView({ block: "center", inline: "center" });
+      const rTy = elTy.getBoundingClientRect();
+      const rpTy = _yrPoint(rTy);
+      await _ypDispatchClickAsync(elTy, rpTy.x, rpTy.y, false);
+      try { elTy.focus({ preventScroll: true }); } catch (_) {}
+      const sVal = String(d != null ? d : "");
+      const isPassTy = !!tTy.is_password;
+      const wTy = winOf(elTy);
+      const protoTy = tagTy === "textarea" ? wTy.HTMLTextAreaElement.prototype : wTy.HTMLInputElement.prototype;
+      const descValTy = Object.getOwnPropertyDescriptor(protoTy, "value");
+      const setNative = (val) => { if (!elTy.isContentEditable && descValTy && descValTy.set) descValTy.set.call(elTy, val); else if (!elTy.isContentEditable) elTy.value = val; };
+      const fireInput = (data, inputType) => {
+        try { elTy.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: data == null ? null : String(data), inputType: inputType || "insertText" })); }
+        catch (_) { elTy.dispatchEvent(new Event("input", { bubbles: true })); }
       };
-      if (!isEditable(el)) {
-        let inner = null;
-        try {
-          if (el.tagName && el.tagName.toLowerCase() === "label") {
-            inner = el.control || (el.htmlFor ? el.ownerDocument.getElementById(el.htmlFor) : null);
-          }
-          if (!inner && el.querySelector) {
-            inner = el.querySelector("input:not([type=hidden]):not([disabled]),textarea:not([disabled]),select:not([disabled]),[contenteditable='true'],[contenteditable='']");
-          }
-          if (!inner && el.closest) {
-            const wrap = el.closest(".next-input,.ant-input-affix-wrapper,.ant-select,.el-input,[class*='input'],[class*='search']");
-            if (wrap && wrap.querySelector) inner = wrap.querySelector("input:not([type=hidden]):not([disabled]),textarea:not([disabled]),select:not([disabled]),[contenteditable='true']");
-          }
-        } catch (_) {}
-        if (inner && isEditable(inner)) el = inner;
-        else return { ok: false, error: "not_editable", tag: String((el.tagName || "").toLowerCase()), target: desc(el, 0), anchor, hint: "目标不是可输入控件，请定位内部的 input 或 textarea" };
-      }
-      // 0.16.0 文件选择框：不操作（需运营手动选文件），明确返回 blocked/file_input
-      if ((el.tagName || "").toLowerCase() === "input" && (el.type || "").toLowerCase() === "file") {
-        return { ok: false, blocked: true, reason: "file_input", target: desc(el, 0), anchor, note: "文件选择框需运营手动选择文件" };
-      }
-      // 0.17.0：支持由运营本机账号策略放开密码框填写（h=allowPassword）；未放开时仍直接返回 blocked/password_field
-      const isPassInput = (el.tagName || "").toLowerCase() === "input" && (el.type === "password" || /pass|pwd/i.test(el.name || ""));
-      if (isPassInput && !h) {
-        return { ok: false, blocked: true, reason: "password_field", target: desc(el, 0), anchor, note: "密码框不自动填写，请运营手动输入" };
-      }
-      el.focus(); el.scrollIntoView({ block: "center" }); const tag = el.tagName.toLowerCase();
-      const pre = { target: desc(el, 0), anchor }; if (p.healed) pre.healed = true;
-      if (tag === "select") { const opts = Array.from(el.options), v = String(d); const o = opts.find((x) => x.value === v) || opts.find((x) => (x.text || "").trim() === v.trim()) || opts.find((x) => (x.text || "").includes(v)); if (!o) return { ok: false, error: "option_not_found", options: opts.map((x) => ({ value: x.value, text: x.text })).slice(0, 50) }; el.value = o.value; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); return Object.assign(pre, { ok: true, selected: { value: o.value, text: o.text }, value_ok: el.value === o.value }); }
-      if ((tag === "input" || tag === "textarea") && (el.type === "checkbox" || el.type === "radio")) { const want = d === true || d === "true" || d === "1" || d === "on"; el.checked = want; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); return Object.assign(pre, { ok: true, checked: el.checked, value_ok: el.checked === want }); }
-      if (el.isContentEditable) {
-        // 0.11.0：富文本编辑器（Lexical/ProseMirror/Quill）只认编辑命令，不认直接改 textContent
-        const s = String(d);
-        try {
-          const sv = winOf(el), sel = sv.getSelection && sv.getSelection(), rg = el.ownerDocument.createRange();
-          rg.selectNodeContents(el);
-          if (sel) { sel.removeAllRanges(); sel.addRange(rg); }
-        } catch (_) {}
-        let okExec = false;
-        try { okExec = document.execCommand("insertText", false, s); } catch (_) {}
-        if (!okExec || (el.textContent || "").indexOf(s.slice(0, Math.min(8, s.length))) < 0) {
-          el.textContent = s;
-          try { el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: s, inputType: "insertText" })); } catch (_) { el.dispatchEvent(new Event("input", { bubbles: true })); }
+      const insertAtCursor = (ch) => {
+        if (elTy.isContentEditable) {
+          let okE = false;
+          try { okE = document.execCommand("insertText", false, ch); } catch (_) {}
+          if (!okE) { elTy.textContent = String(elTy.textContent || "") + ch; fireInput(ch, "insertText"); }
+          return;
         }
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        if (e) {
-          const ko = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
-          el.dispatchEvent(new KeyboardEvent("keydown", ko));
-          el.dispatchEvent(new KeyboardEvent("keyup", ko));
+        const cur = String(elTy.value != null ? elTy.value : "");
+        let st = cur.length, en = cur.length;
+        try { if (typeof elTy.selectionStart === "number") st = elTy.selectionStart; if (typeof elTy.selectionEnd === "number") en = elTy.selectionEnd; } catch (_) {}
+        if (en < st) { const tmp = st; st = en; en = tmp; }
+        const next = cur.slice(0, st) + ch + cur.slice(en);
+        setNative(next);
+        try { if (typeof elTy.setSelectionRange === "function") elTy.setSelectionRange(st + ch.length, st + ch.length); } catch (_) {}
+        fireInput(ch, "insertText");
+      };
+      const keyCodeFor = (ch) => {
+        const up = String(ch).toUpperCase();
+        if (up.length === 1 && up >= "A" && up <= "Z") return up.charCodeAt(0);
+        if (up.length === 1 && up >= "0" && up <= "9") return up.charCodeAt(0);
+        return 0;
+      };
+      if (f !== false) {
+        // 清空：与真实键盘一致先发 Ctrl/Meta+A 与 Backspace 事件，再清空内容触发 deleteContentBackward
+        const kFlags = { bubbles: true, cancelable: true, composed: true, key: "a", code: "KeyA", keyCode: 65, which: 65, ctrlKey: true };
+        try { elTy.dispatchEvent(new KeyboardEvent("keydown", kFlags)); } catch (_) {}
+        try { elTy.dispatchEvent(new KeyboardEvent("keyup", kFlags)); } catch (_) {}
+        const bk = { bubbles: true, cancelable: true, composed: true, key: "Backspace", code: "Backspace", keyCode: 8, which: 8 };
+        try { elTy.dispatchEvent(new KeyboardEvent("keydown", bk)); } catch (_) {}
+        try { elTy.dispatchEvent(new KeyboardEvent("keyup", bk)); } catch (_) {}
+        if (elTy.isContentEditable) {
+          try {
+            const sv = wTy.getSelection && wTy.getSelection(), rg = elTy.ownerDocument.createRange();
+            rg.selectNodeContents(elTy);
+            if (sv) { sv.removeAllRanges(); sv.addRange(rg); }
+            if (!document.execCommand("delete", false)) { elTy.textContent = ""; fireInput(null, "deleteContentBackward"); }
+          } catch (_) { elTy.textContent = ""; fireInput(null, "deleteContentBackward"); }
+        } else {
+          setNative("");
+          fireInput(null, "deleteContentBackward");
         }
-        const txt = String(el.textContent || "");
-        return Object.assign(pre, { ok: true, text_ok: s ? txt.indexOf(s.slice(0, Math.min(20, s.length))) >= 0 : true, len: txt.length });
+        await _ysleep(_yr(25, 65));
       }
-      const w = winOf(el);
-      const proto = tag === "textarea" ? w.HTMLTextAreaElement.prototype : w.HTMLInputElement.prototype;
-      const descVal = Object.getOwnPropertyDescriptor(proto, "value");
-      if (descVal && descVal.set) descVal.set.call(el, String(d)); else el.value = String(d);
-      el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true }));
-      if (e) { el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })); el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })); if (el.form && el.form.requestSubmit) el.form.requestSubmit(); }
-      const outType = Object.assign(pre, { ok: true, value_ok: el.value === String(d), len: String(el.value || "").length });
-      if (isPassInput) outType.is_password = true;
+      const chars = Array.from(sVal);
+      const longText = chars.length > 80;
+      const tk0 = performance.now();
+      for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        const codeCh = keyCodeFor(ch);
+        let kdEv;
+        try { kdEv = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, composed: true, key: ch, code: codeCh ? (/^[A-Z]$/.test(String(ch).toUpperCase()) ? "Key" + String(ch).toUpperCase() : "Digit" + codeCh) : "", keyCode: codeCh, which: codeCh }); } catch (_) { kdEv = null; }
+        let prevented = false;
+        if (kdEv) { elTy.dispatchEvent(kdEv); prevented = kdEv.defaultPrevented; }
+        if (!prevented) {
+          try { elTy.dispatchEvent(new KeyboardEvent("keypress", { bubbles: true, cancelable: true, composed: true, key: ch, charCode: ch.charCodeAt(0), keyCode: ch.charCodeAt(0) })); } catch (_) {}
+          insertAtCursor(ch);
+        }
+        try { elTy.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, cancelable: true, composed: true, key: ch, keyCode: codeCh, which: codeCh })); } catch (_) {}
+        if (i < chars.length - 1) {
+          if (longText) await _ysleep(_yr(12, 28));
+          else if (/[^ -]/.test(ch)) await _ysleep(_yr(38, 88));
+          else await _ysleep(_yr(24, 68));
+        }
+      }
+      elTy.dispatchEvent(new Event("change", { bubbles: true }));
+      if (e) {
+        await _ysleep(_yr(40, 90));
+        const ko = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+        const kdEnter = new KeyboardEvent("keydown", ko);
+        elTy.dispatchEvent(kdEnter);
+        try { elTy.dispatchEvent(new KeyboardEvent("keypress", Object.assign({}, ko, { charCode: 13 }))); } catch (_) {}
+        elTy.dispatchEvent(new KeyboardEvent("keyup", ko));
+        if (!kdEnter.defaultPrevented && elTy.form && elTy.form.requestSubmit) {
+          try { elTy.form.requestSubmit(); } catch (_) {}
+        }
+      }
+      const txtEnd = String(elTy.isContentEditable ? (elTy.textContent || "") : (elTy.value != null ? elTy.value : ""));
+      const outType = Object.assign(preTy, {
+        ok: true, backend: "dom", humanized: true,
+        press_ms: 0,
+        type_ms: Math.round(performance.now() - tk0),
+        is_password: isPassTy || undefined,
+      });
+      if (!outType.is_password) delete outType.is_password;
+      if (elTy.isContentEditable) outType.text_ok = sVal ? txtEnd.indexOf(sVal.slice(0, Math.min(20, sVal.length))) >= 0 : true;
+      else outType.value_ok = txtEnd === sVal;
+      outType.len = txtEnd.length;
       return outType;
     }
     if (op === "scroll") {
@@ -1594,7 +1853,7 @@
         if (btnEl) {
           try { btnEl.scrollIntoView({ block: "center", inline: "center" }); } catch (_) {}
           const br = btnEl.getBoundingClientRect();
-          const o = { bubbles: true, cancelable: true, composed: true, view: winOf(btnEl), clientX: br.x + br.width / 2, clientY: br.y + br.height / 2, button: 0 };
+          const o = { bubbles: true, cancelable: true, composed: true, view: winOf(btnEl), clientX: Math.round(br.x + br.width * (0.34 + Math.random() * 0.32)), clientY: Math.round(br.y + br.height * (0.34 + Math.random() * 0.32)), button: 0 };
           const po = Object.assign({}, o, { buttons: 1, pointerId: 1, pointerType: "mouse", isPrimary: true });
           try { btnEl.dispatchEvent(new PointerEvent("pointerover", po)); } catch (_) {}
           btnEl.dispatchEvent(new MouseEvent("mouseover", o));
@@ -1624,7 +1883,8 @@
       };
     }
     if (op === "key") {
-      // 0.19.0 通用键盘原语：Escape 关弹窗、Enter 提交、Tab 切焦点、方向键等
+      // v0.31.0 L1 拟人键盘原语：按住时长 25~60ms、修饰键配对、单字符可信前驱事件与插入语义、Escape 关闭弹窗
+      const hrKy = _detectRiskLevel(); if (hrKy.level === "hard") return { ok: false, error: "hard_risk_block", needs_human: "hard_risk", hard_risk: true, risk_level: "hard", risk_reason: hrKy.reason, message: "页面存在平台硬风控提示，已暂停按键。" };
       const keyRaw = String(a || "").trim();
       if (!keyRaw) return { ok: false, error: "key_required" };
       const keyMap = {
@@ -1641,7 +1901,7 @@
       };
       const km = keyMap[keyRaw.toLowerCase()];
       const keyName = km ? km[0] : keyRaw.slice(0, 1);
-      const code = km ? km[1] : (/^[a-z]$/i.test(keyName) ? "Key" + keyName.toUpperCase() : (/^\d$/.test(keyName) ? "Digit" + keyName : keyName));
+      const code = km ? km[1] : (/^[a-z]$/i.test(keyName) ? "Key" + keyName.toUpperCase() : (/^[0-9]$/.test(keyName) ? "Digit" + keyName : keyName));
       const keyCode = km ? km[2] : (keyName.length === 1 ? keyName.toUpperCase().charCodeAt(0) : 0);
       const mods = Array.isArray(b) ? b.map((x) => String(x || "").toLowerCase()) : [];
       const flags = {
@@ -1653,17 +1913,64 @@
       let target = null;
       if (c || d) {
         const p = pick(c || 0, d || "", "", "");
-        if (p && p.el) { target = p.el; try { target.focus(); } catch (_) {} }
+        if (p && p.el) {
+          target = p.el;
+          try { target.scrollIntoView({ block: "center" }); const rr = target.getBoundingClientRect(); const rp = _yrPoint(rr); await _ypDispatchClickAsync(target, rp.x, rp.y, false); } catch (_) {}
+          try { target.focus({ preventScroll: true }); } catch (_) {}
+        }
       }
       target = target || document.activeElement || document.body || document.documentElement;
+      // 修饰键先按下
+      const modDefs = [];
+      if (flags.ctrlKey) modDefs.push(["Control", "ControlLeft", 17]);
+      if (flags.altKey) modDefs.push(["Alt", "AltLeft", 18]);
+      if (flags.shiftKey) modDefs.push(["Shift", "ShiftLeft", 16]);
+      if (flags.metaKey) modDefs.push(["Meta", "MetaLeft", 91]);
+      for (const [mk, mc, mv] of modDefs) {
+        try { target.dispatchEvent(new KeyboardEvent("keydown", { key: mk, code: mc, keyCode: mv, which: mv, bubbles: true, cancelable: true })); } catch (_) {}
+      }
       const evInit = Object.assign({ key: keyName, code, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true }, flags);
       const kd = new KeyboardEvent("keydown", evInit);
       target.dispatchEvent(kd);
       if (keyName === "Escape" && target !== document) { try { document.dispatchEvent(new KeyboardEvent("keydown", evInit)); } catch (_) {} }
-      if (keyName.length === 1 || keyName === "Enter") {
-        try { target.dispatchEvent(new KeyboardEvent("keypress", Object.assign({}, evInit, { charCode: keyCode }))); } catch (_) {}
+      const pressMs = Math.round(_yr(25, 62));
+      await _ysleep(pressMs);
+      if (!kd.defaultPrevented) {
+        if (keyName.length === 1 || keyName === "Enter") {
+          try { target.dispatchEvent(new KeyboardEvent("keypress", Object.assign({}, evInit, { charCode: keyName === "Enter" ? 13 : keyCode }))); } catch (_) {}
+        }
+        // 无修饰键的可打印单字符 / Backspace：若目标为输入框则同步更新 value 与 input 事件（对齐浏览器默认动作）
+        const tgTag = String((target && target.tagName) || "").toLowerCase();
+        const isInputLike = tgTag === "input" || tgTag === "textarea";
+        if ((flags.ctrlKey || flags.metaKey) && (keyName === "a" || keyName === "A") && isInputLike) {
+          try { if (typeof target.select === "function") target.select(); } catch (_) {}
+        } else if (!flags.ctrlKey && !flags.metaKey && !flags.altKey && (keyName.length === 1 || keyName === "Backspace") && (isInputLike || target.isContentEditable)) {
+          const wK = winOf(target), tagK = tgTag === "textarea" ? "HTMLTextAreaElement" : "HTMLInputElement";
+          if (isInputLike && target.type !== "checkbox" && target.type !== "radio" && target.type !== "select-one") {
+            const dvK = Object.getOwnPropertyDescriptor(wK[tagK].prototype, "value");
+            const curK = String(target.value != null ? target.value : "");
+            let stK = curK.length, enK = curK.length;
+            try { if (typeof target.selectionStart === "number") stK = target.selectionStart; if (typeof target.selectionEnd === "number") enK = target.selectionEnd; } catch (_) {}
+            if (enK < stK) { const t0 = stK; stK = enK; enK = t0; }
+            let nextK = curK, caretK = stK;
+            if (keyName === "Backspace") {
+              if (stK === enK && stK > 0) { nextK = curK.slice(0, stK - 1) + curK.slice(stK); caretK = stK - 1; }
+              else { nextK = curK.slice(0, stK) + curK.slice(enK); caretK = stK; }
+            } else {
+              nextK = curK.slice(0, stK) + keyName + curK.slice(enK); caretK = stK + keyName.length;
+            }
+            if (dvK && dvK.set) dvK.set.call(target, nextK); else target.value = nextK;
+            try { if (typeof target.setSelectionRange === "function") target.setSelectionRange(caretK, caretK); } catch (_) {}
+            try { target.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: keyName === "Backspace" ? "deleteContentBackward" : "insertText", data: keyName === "Backspace" ? null : keyName })); } catch (_) { target.dispatchEvent(new Event("input", { bubbles: true })); }
+          } else if (target.isContentEditable && keyName.length === 1) {
+            try { document.execCommand("insertText", false, keyName); } catch (_) {}
+          }
+        }
       }
       target.dispatchEvent(new KeyboardEvent("keyup", evInit));
+      for (const [mk, mc, mv] of modDefs) {
+        try { target.dispatchEvent(new KeyboardEvent("keyup", { key: mk, code: mc, keyCode: mv, which: mv, bubbles: true, cancelable: true })); } catch (_) {}
+      }
       if (keyName === "Escape") {
         try { document.dispatchEvent(new KeyboardEvent("keyup", evInit)); } catch (_) {}
         try {
@@ -1675,9 +1982,8 @@
       if (keyName === "Enter" && !kd.defaultPrevented && target && target.tagName === "INPUT" && target.form && target.form.requestSubmit) {
         try { target.form.requestSubmit(); } catch (_) {}
       }
-      return { ok: true, key: keyName, modifiers: mods, target: target && target.tagName ? short(target) : "document" };
-    }
-    if (op === "extract") {
+      return { ok: true, key: keyName, modifiers: mods, backend: "dom", humanized: true, press_ms: pressMs, target: target && target.tagName ? short(target) : "document", risk_level: _ypRiskLevel() };
+    }    if (op === "extract") {
       // 0.20.0 通用结构化抽取：表格（含分离表头/表体 SPA 表格与 role=table/grid）+ 指标卡（KPI / KV）
       const spec = (a && typeof a === "object") ? a : {};
       const maxTables = Math.max(1, Math.min(Number(spec.max_tables) || 5, 10));
@@ -1962,7 +2268,7 @@
       } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
     }
     if (op === "replay_step") {
-      // 0.30.0 Trace-to-Skill deterministic step primitive with multi-locator chain + self-heal report
+      // v0.31.0 Trace-to-Skill deterministic step primitive (async-aware for L1 humanized click/type)
       const s = a || {};
       const sub = String(s.op || "click");
       const locs = Array.isArray(s.locators) && s.locators.length ? s.locators.slice(0, 4) : [{ selector: s.selector || "", text: s.text || s.locate_text || "", near: s.near || "" }];
@@ -1974,24 +2280,26 @@
         if (li > 0 && !selector && !ltxtPre && loc.index == null) continue;
         const index = li === 0 ? Number(s.index || loc.index || 0) : Number(loc.index || 0);
         const ltxt = sub === "type" ? String(loc.text || loc.locate_text || s.locate_text || "") : String(loc.text || "");
-        const near = String(loc.near || "");
+        const near = String(loc.near || s.near || "");
         try {
+          let r = null;
           if (sub === "click") {
-            const r = window.__yhOpsPageApi2026("click", index, selector, ltxt, near, null, null, !!s.double);
-            tries.push({ li, ok: !!(r && r.ok), error: r && r.error });
-            if (r && r.ok) { r.heal_locator_index = li; return r; }
+            r = await window.__yhOpsPageApi2026("click", index, selector, ltxt, near, s.x != null ? s.x : null, s.y != null ? s.y : null, !!s.double);
           } else if (sub === "type") {
-            const val = String(s.value != null ? s.value : (s.text_value != null ? s.text_value : ""));
-            const r = window.__yhOpsPageApi2026("type", index, selector, ltxt, val, !!s.submit, s.clear !== false, near, !!s.allow_password);
-            tries.push({ li, ok: !!(r && r.ok), error: r && r.error });
-            if (r && r.ok) { r.heal_locator_index = li; return r; }
+            const val = String(s.value != null ? s.value : (s.text_value != null ? s.text_value : s.text_input != null ? s.text_input : ""));
+            r = await window.__yhOpsPageApi2026("type", index, selector, ltxt, val, !!s.submit, s.clear !== false, near, !!s.allow_password);
+          } else if (sub === "key") {
+            r = await window.__yhOpsPageApi2026("key", String(s.key || ""), Array.isArray(s.modifiers) ? s.modifiers : [], index, selector);
           } else {
-            const r = window.__yhOpsPageApi2026("key", String(s.key || ""), Array.isArray(s.modifiers) ? s.modifiers : [], index, selector);
-            tries.push({ li, ok: !!(r && r.ok), error: r && r.error });
-            if (r && r.ok) { r.heal_locator_index = li; return r; }
+            const tArgs = { open: [s.url || ""], wait: [s.ms || 800], scroll: [s.dx || 0, s.dy || 0], extract: [s.spec || s] }[sub] || [index, selector, ltxt, near];
+            r = await window.__yhOpsPageApi2026(sub, ...(Array.isArray(tArgs) ? tArgs : []));
           }
+          tries.push({ li, ok: !!(r && r.ok), error: r && r.error });
+          if (r && r.ok) { r.heal_locator_index = li; return r; }
         } catch (e) { tries.push({ li, error: String(e && e.message || e) }); }
-        if (s.stop_on_covered !== false && tries[tries.length - 1] && /covered|verification_overlay/.test(String(tries[tries.length - 1].error || ""))) break;
+        const lastErr = String((tries[tries.length - 1] || {}).error || "");
+        if (/hard_risk_block|cooldown_active/.test(lastErr)) return { ok: false, error: lastErr, needs_human: "hard_risk", hard_risk: true, tries };
+        if (s.stop_on_covered !== false && tries[tries.length - 1] && /covered|verification_overlay/.test(lastErr)) break;
       }
       return { ok: false, error: "replay_step_failed", op: sub, tries };
     }

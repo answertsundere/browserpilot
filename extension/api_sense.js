@@ -5,7 +5,7 @@
  * - 写入 window.__yhApiCache（最多 25 条），供 browser_extract(include_api=true) 零点击直接读取完整 SKU/表格 JSON
  */
 (() => {
-  if (window.__yhApiSense) return;
+  if (window.__yhApiSense || window.__yhApiSenseDisabled) return;
   window.__yhApiSense = true;
 
   const SKIP_EXT_RE = /\.(png|jpe?g|gif|webp|svg|ico|css|woff2?|ttf|eot|mp4|mp3|webm|js|map)(\?|$)/i;
@@ -266,6 +266,7 @@
 
   // ---- v0.30.0 只读分页模板直接重放（严格限速 + 同源 + 非敏感 + compactJson 脱敏）
   async function listTemplates(q) {
+    if (window.__yhApiSenseDisabled) return [];
     const query = String(q || "").toLowerCase();
     return tplStore.slice().reverse().filter((t) => !query || (t.url + " " + t.path).toLowerCase().includes(query)).slice(0, 15).map((t) => ({
       id: t.id, method: t.method, path: t.path, display: t.url.length > 160 ? t.url.slice(0, 160) + "…" : t.url,
@@ -274,6 +275,7 @@
   }
 
   async function replay(opt) {
+    if (window.__yhApiSenseDisabled) return { ok: false, error: 'api_sense_disabled', message: '当前域名已启用 Stealth 隐身，MAIN 采集钩子已停用，请走 NetGuard 被动通道。' };
     opt = opt || {};
     const now = Date.now();
     const intervalMs = Math.max(300, Math.min(Number(opt.interval_ms || 600) || 600, 3000));

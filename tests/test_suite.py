@@ -51,7 +51,7 @@ assert not leaks, f"LEAK AUDIT FAILED: {leaks}"
 print("1 zero-leak full-repo audit: PASS")
 
 # 2) Syntax checks (Python AST + Node JS)
-for py_rel in ("server/ext_api.py", "server/standalone.py", "server/skill_engine.py", "server/sentinel.py", "server/artifact_studio.py", "server/hub_studio.py", "evolve/distill.py", "build.py", "tests/test_v030.py"):
+for py_rel in ("server/ext_api.py", "server/standalone.py", "server/skill_engine.py", "server/sentinel.py", "server/artifact_studio.py", "server/hub_studio.py", "evolve/distill.py", "build.py", "tests/test_v030.py", "tests/test_v031.py"):
     ast.parse(io.open(os.path.join(ROOT, py_rel), encoding="utf-8").read())
 if shutil.which("node"):
     for fn in sorted(os.listdir(EXT)):
@@ -63,7 +63,7 @@ print("2 syntax checks (Python + JS): PASS")
 # 3) Server unit contracts
 import ext_api  # noqa: E402
 
-assert ext_api.VERSION == "0.30.0", ext_api.VERSION
+assert ext_api.VERSION == "0.31.0", ext_api.VERSION
 assert len(ext_api.TOOLS) == 18 and all(t["function"]["name"].startswith(("browser_", "create_artifact")) for t in ext_api.TOOLS)
 assert "browser_api" in {t["function"]["name"] for t in ext_api.TOOLS}
 assert len(ext_api._tools_for_mode("chat")) == 18 and len(ext_api._tools_for_mode("browser")) == 18
@@ -148,7 +148,7 @@ try:
     _hs = ext_api.hub_studio
     _sr = _hs.save_alias(_hub_tmp, "ext-demo01", "Alice", "Ops")
     assert _sr["ok"] and _hs.resolve_display_name(_hs.load_aliases(_hub_tmp), "ext-demo01") == ("Alice", "Ops")
-    _act = _hs.build_activity(_hub_tmp, days=7, latest_ext_ver="0.30.0")
+    _act = _hs.build_activity(_hub_tmp, days=7, latest_ext_ver="0.31.0")
     assert _act["ok"] and "kpis" in _act and "active_now" in _act
     _csv = _hs.export_activity_csv(_hub_tmp, days=7)
     assert _csv.startswith(b"\xef\xbb\xbf")
@@ -183,7 +183,7 @@ try:
                 break
         except Exception:
             pass
-    assert st and st["ok"] and st["profile"] == "open" and st["version"] == "0.30.0", st
+    assert st and st["ok"] and st["profile"] == "open" and st["version"] == "0.31.0", st
     tools = json.loads(urllib.request.urlopen(base + "/api/ext/tools", timeout=2).read().decode("utf-8"))["tools"]
     assert len(tools) == 18 and all(t.startswith(("browser_", "create_artifact")) for t in tools) and "browser_api" in tools, tools
     # v0.30.0 HTTP Origin CSRF/DNS-rebinding guard on real standalone server
@@ -328,7 +328,7 @@ try:
                 # ==== v0.30.0 Real Chrome E2E: SSE clean FIN without answer/done surfaces inline 断点续跑 button ====
                 class CutSse(BaseHTTPRequestHandler):
                     def do_GET(self):
-                        b = json.dumps({"ok": True, "profile": "open", "version": "0.30.0", "ai": {"model": "fake-sse"}}).encode("utf-8")
+                        b = json.dumps({"ok": True, "profile": "open", "version": "0.31.0", "ai": {"model": "fake-sse"}}).encode("utf-8")
                         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
                     def do_POST(self):
                         ln = int(self.headers.get("Content-Length") or 0)
