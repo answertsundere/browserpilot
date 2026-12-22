@@ -2,7 +2,7 @@
 // Responsibilities: backend HTTP proxy, browser automation relay, takeover overlay, recorder, job polling.
 "use strict";
 importScripts("runtime_config.js");
-try { importScripts("cdp_input.js", "net_guard.js"); } catch (_) {}
+try { importScripts("cdp_input.js", "net_guard.js", "component_flywheel.js"); } catch (_) {}
 const RUNTIME_CFG = self.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false, extraScripts: [], aiGroupTitle: "BrowserPilot", pageSpecs: ["baidu_search.json"] };
 if (Array.isArray(RUNTIME_CFG.extraScripts)) {
   for (const _sc of RUNTIME_CFG.extraScripts) {
@@ -1498,6 +1498,15 @@ async function browserOp(op, a) {
   let out;
   if (_stopped()) out = { ok: false, error: "运营已停止操作", stopped: true };
   else out = await _browserOp(op, a);
+  // v0.32.0 组件飞轮：卡点上报中心挖掘，命中已验证生效配方时自动自愈并重试原动作一次
+  if ((op === "click" || op === "type" || op === "key") && out && typeof ComponentFlywheel !== "undefined" && !(a && (a.no_flywheel || a._flywheel_heal))) {
+    try {
+      const _fw = await ComponentFlywheel.maybeSelfHeal(op, a, out, {
+        retryOp: async (rop, rargs) => await browserOp(rop, Object.assign({}, rargs, { no_flywheel: true, _flywheel_heal: true }))
+      });
+      if (_fw && _fw.r) out = _fw.r;
+    } catch (_) {}
+  }
   // v0.31.0 硬风控后效触发：一旦识别硬风控/冷却锁，立即设站点冷却并断开 CDP
   if (out && typeof out === "object" && (out.risk_level === "hard" || out.hard_risk || out.needs_human === "hard_risk" || out.error === "hard_risk_block" || (op === "snapshot" && out.capabilities && (out.capabilities.risk_level === "hard" || out.capabilities.hard_risk)))) {
     try {
@@ -2342,6 +2351,18 @@ async function _browserOp(op, a) {
       await pageFx(tabId, r && r.ok ? "done" : "error", { label: r && r.ok ? "页面补丁已应用" : "页面补丁未完成" });
       return r;
     }
+    case "mine_components": {
+      if (typeof ComponentFlywheel === "undefined") return { ok: false, error: "flywheel_unavailable" };
+      return await ComponentFlywheel.mineNow(a.tab_id, { maxItems: a.max_items || 80, report: a.report !== false, forceLocal: a.force_local === true });
+    }
+    case "flywheel_status": {
+      if (typeof ComponentFlywheel === "undefined") return { ok: false, error: "flywheel_unavailable" };
+      return await ComponentFlywheel.status();
+    }
+    case "flywheel_pull": {
+      if (typeof ComponentFlywheel === "undefined") return { ok: false, error: "flywheel_unavailable" };
+      return await ComponentFlywheel.pullBundle(true);
+    }
     default:
       return { ok: false, error: "unknown op: " + op };
   }
@@ -2418,6 +2439,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case "ensureClientId": return { ok: true, clientId: await clientId() };
       case "getCooldowns": return { ok: true, cooldowns: await listCooldowns() };
       case "syncApiSense": return await syncApiSenseScript();
+      case "flywheelMineNow": return await ComponentFlywheel.mineNow(msg.tab_id, { maxItems: msg.max_items || 80, report: msg.report !== false, forceLocal: msg.force_local === true });
+      case "flywheelPullNow": return await ComponentFlywheel.pullBundle(true);
+      case "flywheelStatus": return await ComponentFlywheel.status();
+      case "flywheelRunProbes": return await ComponentFlywheel.runProbes(msg.probes || [], null);
       case "clearCooldown": await clearCooldown(String(msg.host || "")); return { ok: true, host: String(msg.host || "") };
       case "cdpStatus": return typeof CdpInput !== "undefined" ? CdpInput.status(msg.tab_id) : { sessions: [] };
       case "stealthCheck": return { ok: true, stealth: await isStealthUrl(String(msg.url || "")) };
@@ -2750,6 +2775,7 @@ chrome.runtime.onStartup.addListener(() => { ensureOffscreen().catch(() => {}); 
   } catch (_) {}
 })();
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === "keepalive") { ensureOffscreen().catch(() => {}); relayLoop(); } else if (a.name === "updateCheck") updateCheck(); });
+try { chrome.alarms.onAlarm.addListener((a) => { if (a && a.name === "bp-flywheel-hub-pull") ComponentFlywheel.pullBundle(false).catch(() => {}); }); } catch (_) {}
 relayLoop();
 
 // ---------------------------------------------------------------- 自动更新

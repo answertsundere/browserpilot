@@ -1,6 +1,9 @@
 // BrowserPilot Open-Source Edition Runtime Configuration
 "use strict";
 (typeof self !== "undefined" ? self : window).__RUNTIME_CFG = {
+  flywheelEnabled: false,
+  flywheelAutoProbe: false,
+  flywheelDomains: [],
   stealthDomains: ["taobao.com", "tmall.com", "alipay.com", "alimama.com"],
   inputBackend: "auto",
   edition: "open",

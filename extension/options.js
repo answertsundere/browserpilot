@@ -3,7 +3,7 @@
   const $ = (s) => document.querySelector(s);
   const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false };
   const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "BrowserPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:18765" };
-  const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "", inputBackend: "auto", stealthDomainsExtra: "", hardCooldownMin: 20, quotaPerMin: 180, cdpIdleSec: 25, sycmExtremeStealth: false };
+  const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "", inputBackend: "auto", stealthDomainsExtra: "", hardCooldownMin: 20, quotaPerMin: 180, cdpIdleSec: 25, sycmExtremeStealth: false, flywheelEnabled: true, flywheelAutoProbe: true, flywheelDomains: "", flywheelNodeLabel: "" };
   const THEME = window.__agentTheme;
 
   document.title = (PROFILE.brandFull || PROFILE.brandName || "BrowserPilot") + " · 设置";
@@ -53,6 +53,70 @@
   }
 
   $("#ver").textContent = chrome.runtime.getManifest().version;
+
+  // ---- v0.32.0 组件飞轮设置面板
+  (function initFlywheelCard() {
+    const $f = (id) => document.getElementById(id);
+    if (!$f("flywheel-save")) return;
+    const fwDefaults = {
+      flywheelEnabled: true,
+      flywheelAutoProbe: true,
+      flywheelDomains: "", flywheelNodeLabel: "", flywheelNodeId: ""
+    };
+    function fillStatus(extraText) {
+      chrome.runtime.sendMessage({ type: "flywheelStatus" }, (st) => {
+        if (!st || !st.ok) { $f("flywheel-status").textContent = extraText || "无法读取后台状态（确认扩展已重载）"; return; }
+        const lp = st.lastPull && st.lastPull.ts ? new Date(st.lastPull.ts).toLocaleTimeString() : "尚未同步";
+        $f("flywheel-status").textContent =
+          "本机节点 ID：" + st.nodeId + (st.nodeLabel ? "（" + st.nodeLabel + "）" : "") + "\n" +
+          "飞轮开关：" + (st.enabled ? "已开启" : "未开启（本地仍可用‘挖掘当前网页组件’做本地只读查看）") +
+          " · 跨机验证：" + (st.autoProbe ? "参与" : "不参与") + "\n" +
+          "已缓存生效配方：" + st.cachedRecipes + " 个 · 待上报队列：" + st.queuedReports + " 条 · 上次同步：" + lp +
+          (st.lastPull && st.lastPull.error ? "（" + st.lastPull.error + "）" : "") +
+          (extraText ? "\n" + extraText : "");
+      });
+    }
+    chrome.storage.local.get(fwDefaults, (fs) => {
+      $f("flywheel-enabled").checked = !!fs.flywheelEnabled;
+      $f("flywheel-auto-probe").checked = !!fs.flywheelAutoProbe;
+      $f("flywheel-domains").value = Array.isArray(fs.flywheelDomains) ? fs.flywheelDomains.join(", ") : (fs.flywheelDomains || "");
+      $f("flywheel-node-label").value = fs.flywheelNodeLabel || "";
+      fillStatus();
+    });
+    $f("flywheel-save").onclick = () => {
+      const val = {
+        flywheelEnabled: $f("flywheel-enabled").checked,
+        flywheelAutoProbe: $f("flywheel-auto-probe").checked,
+        flywheelDomains: $f("flywheel-domains").value || "",
+        flywheelNodeLabel: $f("flywheel-node-label").value.trim()
+      };
+      chrome.storage.local.set(val, () => {
+        $f("flywheel-msg").textContent = "已保存并即时生效";
+        setTimeout(() => { $f("flywheel-msg").textContent = ""; }, 2500);
+        fillStatus();
+      });
+    };
+    $f("flywheel-mine-now").onclick = () => {
+      $f("flywheel-msg").textContent = "正在扫描当前网页组件…";
+      chrome.runtime.sendMessage({ type: "flywheelMineNow", report: $f("flywheel-enabled").checked }, (r) => {
+        if (chrome.runtime.lastError) { $f("flywheel-msg").textContent = "调用失败：" + chrome.runtime.lastError.message; return; }
+        if (r && r.ok) {
+          const brief = (r.components || []).slice(0, 12).map(c => c.family + " " + c.selector + " [" + c.status + "]").join("\n");
+          fillStatus("当前网页共识别 " + r.count + " 个可见组件，本次上报 " + (r.reported || 0) + " 条：\n" + brief);
+          $f("flywheel-msg").textContent = "挖掘完成";
+        } else {
+          $f("flywheel-msg").textContent = "挖掘失败：" + ((r && (r.error || r.message)) || "请先切换到普通网页标签页");
+        }
+      });
+    };
+    $f("flywheel-pull-now").onclick = () => {
+      chrome.runtime.sendMessage({ type: "flywheelPullNow" }, (r) => {
+        if (r && r.ok) fillStatus("已从中心拉取生效配方 " + r.recipes + " 个，待执行验证任务 " + r.probes + " 个（后台异步执行）");
+        else fillStatus("同步未成功：" + ((r && r.error) || "中心未开启或不可达"));
+      });
+    };
+  })();
+
   chrome.storage.local.get(DEF, (s) => {
     $("#dash").value = s.dash; $("#token").value = s.token; $("#operator").value = s.operatorName || ""; $("#cid").textContent = s.clientId || "(首次运行时生成)";
     syncSafetyUI(s.safetyMode || "auto");

@@ -22,10 +22,11 @@ jobs:
             node --check "$f"
           done
       - name: Syntax check Python
-        run: python -c "import ast,pathlib;[ast.parse(p.read_text('utf-8')) for p in [pathlib.Path('server/ext_api.py'), pathlib.Path('server/standalone.py'), pathlib.Path('server/artifact_studio.py'), pathlib.Path('server/hub_studio.py'), pathlib.Path('server/skill_engine.py'), pathlib.Path('server/sentinel.py'), pathlib.Path('evolve/distill.py'), pathlib.Path('build.py')]]"
+        run: python -c "import ast,pathlib;[ast.parse(p.read_text('utf-8')) for p in [pathlib.Path('server/ext_api.py'), pathlib.Path('server/standalone.py'), pathlib.Path('server/artifact_studio.py'), pathlib.Path('server/hub_studio.py'), pathlib.Path('server/skill_engine.py'), pathlib.Path('server/sentinel.py'), pathlib.Path('server/component_hub.py'), pathlib.Path('evolve/distill.py'), pathlib.Path('build.py')]]"
       - name: Build & zero-leak audit
         run: python build.py
       - name: Unit & server tests
         run: |
           python tests/test_suite.py --no-browser
           python tests/test_v031.py --no-browser
+          python tests/test_v032_flywheel.py --no-browser

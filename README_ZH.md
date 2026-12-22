@@ -45,7 +45,7 @@
 
 ### 方式 A：Windows 免装 Python 一键包（推荐给运营和非开发同学）
 
-1. 从 [**v0.31.0 发布页**](https://github.com/answertsundere/browserpilot/releases/tag/v0.31.0) 下载 **`browserpilot-full-0.31.0.zip`**，解压到一个不含特殊权限的目录（比如 `D:\browserpilot`）。
+1. 从 [**v0.32.0 发布页**](https://github.com/answertsundere/browserpilot/releases/tag/v0.32.0) 下载 **`browserpilot-full-0.32.0.zip`**，解压到一个不含特殊权限的目录（比如 `D:\browserpilot`）。
 2. 双击 **`start.bat`**：它会启动内置的 `browserpilot-server-windows-x64.exe`（监听 `http://127.0.0.1:18765`）并自动打开本地管理后台 Hub。
 3. 打开 Chrome：
    - 地址栏输入 `chrome://extensions`，打开右上角 **开发者模式**。
@@ -124,6 +124,18 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 - 4 种条件：`change`（内容变化）、`contains`（包含关键词）、`not_contains`（关键词消失）、`regex`（正则匹配）；关键词类均为 **False→True 上升沿触发**（持续满足不刷屏），间隔 30 秒起。
 - 触发时点亮浏览器扩展图标红色「警」角标（30 秒）并写入告警历史；勾选「自动执行预案」可命中后自动跑一段指令或 `/skill` 确定性技能。
 
+### 🧩 中心组件飞轮：跨电脑挖组件、多机验证与 0 Token 卡点自愈（v0.32.0 新增，默认关闭可选开启）
+当 A 电脑的 AI 在某个网站的弹窗/下拉/输入框上卡住了，B、C 电脑很可能也会踩到**同一个 UI 组件**。组件飞轮把分散在各台电脑上的卡点沉淀为**经过多台电脑验证的共享修复配方**：
+
+- **默认关闭、自托管、隐私边界硬隔离**：开源版 `flywheelEnabled` 默认为 `false`，在 **设置（Options）→ 组件飞轮** 勾选开启。中心端点就是扩展已连接的本地/团队后端 `dash`（例如团队中心部署在公司内网一台机器上，其它电脑把扩展后端地址指向它即可），数据存在独立的 SQLite 库 `server/component_flywheel.db`（与对话记录、技能库完全分开）。
+- **只收组件结构指纹，绝不收真实业务数据**：上报的只有标签名、ARIA role、清洗后的非敏感 class、选择器提示、站点模式与卡点类型；**绝不上传输入框里的值、密码、Cookie、Token、网页 HTML 原文、截图或聊天记录**（客户端与服务端双重脱敏过滤，连续数字自动打码）。强风控 Stealth 域名与密码框直接跳过。
+- **中心大脑（`server/component_hub.py`）工作流**：
+  1. 多机同型卡点按 `sig_id` 自动聚合成签名池，并锻造一条候选 `staging` 配方。配方只能是**白名单纯 JSON 步骤 DSL**（关非风险弹层 `dismiss_overlays`、滚动、点击一次 `click_once`、拟人输入 `type_human`、按键 `press_key`、断言 `assert` 等，**严禁任意 JS**，并内置提交/支付/删除等高风险按钮文案拦截）。
+  2. 自动或手动派发跨机 `verify_recipe` 验证任务。**干跑（`dry_run`）验证纯只读**——只检测目标可见性、遮挡与弹层状态，**零点击、零输入、零关弹窗**。同一台电脑（`node_id`）只有 **1 票**（数据库主键约束 + 90 秒租约），默认凑齐 **≥2 台不同电脑**验证通过才自动转为 `active` 并打包下发（带 `sha256` 完整性校验与 HMAC 签名）。也可在 Hub 手动「派验证」或调整所需电脑数与 `live` 实战模式。
+  3. **定向指定某一台电脑**：在 Hub 右上角「目标电脑」下拉选中具体电脑，可以只让它去挖当前打开页面的组件（`discover_components`）或执行验证；定向任务即使对方没开自动验证也会执行。
+- **本地 0 Token 自动自愈**：`active` 配方拉取后缓存在扩展本地（`chrome.storage.local.flywheelRecipes`）。下次遇到同类卡点，扩展先用本地缓存配方做现场处理并重试原操作一次（输入框用 `${value}` 带入本次真实输入值），**不需要调用任何大模型**；结果回传中心统计。若实战反馈连续失败（失败 ≥4 次且多于成功）或在多机实战验证中 ≥2 台失败，中心自动回滚；管理员手动「回滚」后各电脑下次同步立即移除本地缓存。
+- **双层组件池与可视化管理**：每台电脑本地维护组件池，同时定期或按指令把页面组件上报到中心 `component_pool`（中心组件池 `/api/ext/components/pool`）。打开 `http://127.0.0.1:18765/api/ext/hub` → **「🧩 组件飞轮」** 标签页即可看到：在线电脑节点（点电脑名可改备注名，方便认出是谁的电脑）、组件卡点签名池、配方票数与状态、配方 DSL 详情、验证记录与飞轮事件流（页面每 10 秒自动刷新）。
+
 ### 🔌 API Sense Replay 接口重放（第 18 个工具 `browser_api`）
 - 自动记录页面自己发出的只读 XHR/fetch 模板，剔除 `Cookie`、`Authorization`、`sign`、`token` 请求头与敏感参数。
 - 替换 `page` / `pageSize` 参数按 300–3000ms 间隔重放 1–10 页，遇 `401/403`、登录跳转或非 JSON 立即熔断；响应自动脱敏。
@@ -152,6 +164,7 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 │    ├─ ext_api.py         18 个工具 · 确认门 · run_chat 主循环 · 硬风控熔断            │
 │    ├─ skill_engine.py    Trace-to-Skill 2.0 编译 / 槽位绑定 / 单步自愈                │
 │    ├─ sentinel.py        事件哨兵边沿触发规则与后台巡检派发                           │
+│    ├─ component_hub.py   中心组件飞轮：跨机验证、配方打包与回滚                        │
 │    ├─ hub_studio.py      本地 Hub 管理台（/api/ext/hub）                             │
 │    └─ artifact_studio.py HTML / XLSX（纯标准库 OOXML 兜底）/ SVG 交付物               │
 └─────────────────────────────────────────────────────────────────────────────────────┘
@@ -167,6 +180,7 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 | `GET/POST /api/ext/config`、`GET /api/ext/tools` | 热更新模型/Stealth/冷却参数与工具 schema |
 | `GET /api/ext/hub` | 本地 Hub 页面（动态、问题、成员、SOP、技能、哨兵） |
 | `GET /api/ext/release`、`GET /api/ext/release/download` | 扩展自更新元数据与安装包下载 |
+| `GET/POST /api/ext/components/*` | 组件飞轮接口（`summary`/`nodes`/`recipes`/`signatures`/`reports`/`probes`/`pool`/`bundle` 查询；`report`/`probe/claim`/`probe/result`/`recipe/feedback`/`admin` 上报与管理） |
 
 ---
 
@@ -176,6 +190,7 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 - **防跨站调用与 DNS Rebinding**：严格校验 `Origin`（仅放行扩展源 `chrome-extension://...`、回环与本机同源 `Host`），`Access-Control-Allow-Origin` 只回显受信来源，绝不回 `*`；外站网页偷偷 POST 本机接口会直接收到 **403**。
 - **跨浏览器防串号**：任务领取必须带非空 `client_id`（禁止广播任务），回传结果也会核对提交者 `client_id`，两台电脑或多个 Chrome Profile 不会互相抢任务。
 - **密码留在本机**：账号密码存在浏览器本地 `chrome.storage.local`；默认遇到密码框触发人工接管（`password_field`），除非你显式在账号策略里开启自动填写；录制工作流中密码一律存为 `***`，不落进技能 JSON 或 trace 明文。
+- **组件飞轮默认关闭、只收结构指纹**：开源版默认 `flywheelEnabled: false`。即使开启，发往中心（`dash`）的也只有标签/role/清洗后的 class/选择器提示与卡点类型，绝不包含输入值、密码、Cookie 或截图；下发配方为纯 JSON 白名单 DSL（禁 JS）并做 SHA-256 校验与多机投票门槛。
 - **什么数据会发给模型**：页面快照摘要、可交互元素列表和工具返回结果会发往**你配置的模型地址（`ai_url`）**。如果数据完全不能出内网，把 `ai_url` 指向公司内网的 vLLM / Ollama 即可。
 
 ---
@@ -190,6 +205,7 @@ python -X utf8 tests/test_v031.py
 # CI / 无 Chrome 服务器（与 GitHub Actions 完全一致的命令）
 python tests/test_suite.py --no-browser
 python tests/test_v031.py --no-browser
+python tests/test_v032_flywheel.py --no-browser   # 组件飞轮契约测试（去掉 --no-browser 跑真实 3 Chrome 跨机联调）
 
 # 打包扩展 zip 到 dist/（内置敏感词零泄漏扫描）
 python build.py

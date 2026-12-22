@@ -592,6 +592,7 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
     <button class="nav-tab" data-tab="sops">共享流程库 <span class="cnt" id="cnt-sops">0</span></button>
     <button class="nav-tab" data-tab="skills" style="font-weight:600">⚡ 确定性技能库 <span class="cnt" id="cnt-skills">0</span></button>
     <button class="nav-tab" data-tab="sentinel" style="font-weight:600">📡 事件哨兵 <span class="cnt" id="cnt-sentinel">0</span></button>
+    <button class="nav-tab" data-tab="components" style="font-weight:600">🧩 组件飞轮 <span class="cnt" id="cnt-components">0</span></button>
   </div>
 
   <section id="pane-feed">
@@ -669,6 +670,63 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
   <h3 style="font-size:14px;margin:18px 0 8px">最近告警</h3>
   <div id="sentinel-alerts"></div>
 </section>
+
+  <section id="pane-components" hidden>
+    <div id="fw-kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px"></div>
+    <div class="card" style="padding:14px;margin-bottom:14px">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px">
+        <div>
+          <b style="font-size:14px">🖥 在线与历史电脑节点（中心大脑收拢）</b>
+          <div class="sub" style="margin-top:2px">默认自动对全网开启组件飞轮的电脑生效；也可在右上方指定某一台电脑单独挖组件或做验证。所有数据仅含元素标签/class/角色与卡点类型，绝不含输入值、Cookie 或截图。</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <select class="sel" id="fw-target-node" title="选择要指定的目标电脑"><option value="">目标电脑：全网可认领</option></select>
+          <select class="sel" id="fw-discover-sp" title="挖掘范围"><option value="">挖掘范围：该电脑当前打开的站点</option></select>
+          <button class="btn sm pri" id="fw-btn-discover">向该电脑派发组件挖掘</button>
+          <button class="btn sm" id="fw-btn-refresh">刷新</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">
+        <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.3)"><th style="padding:6px">电脑名称（点击可改）</th><th style="padding:6px">节点 ID</th><th style="padding:6px">扩展 clientId</th><th style="padding:6px">状态</th><th style="padding:6px">最近活跃</th><th style="padding:6px">上报次数</th><th style="padding:6px">已开站点</th></tr></thead>
+        <tbody id="fw-nodes-body"><tr><td colspan="7" style="padding:10px">加载中…</td></tr></tbody>
+      </table></div>
+    </div>
+
+    <div class="card" style="padding:14px;margin-bottom:14px">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px">
+        <div>
+          <b style="font-size:14px">🧬 配方库与跨电脑验证（staging 验证通过后自动激活下发）</b>
+          <div class="sub" style="margin-top:2px">每台电脑只能贡献 1 票。默认 ≥2 台不同电脑干跑（或实战）通过才允许全网下发；干跑模式零点击、零输入、不改页面。</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <select class="sel" id="fw-probe-mode"><option value="dry_run">干跑验证（零点击零输入，安全）</option><option value="live">实战验证（真实点击/输入自愈）</option></select>
+          <label style="font-size:12px">需通过电脑数 <input id="fw-req-nodes" type="number" min="1" max="10" value="2" style="width:52px;padding:4px"></label>
+        </div>
+      </div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">
+        <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.3)"><th style="padding:6px">配方 / 版本</th><th style="padding:6px">状态</th><th style="padding:6px">多机验证票数</th><th style="padding:6px">实战反馈</th><th style="padding:6px">门槛</th><th style="padding:6px">操作</th></tr></thead>
+        <tbody id="fw-recipes-body"><tr><td colspan="6" style="padding:10px">暂无配方</td></tr></tbody>
+      </table></div>
+      <pre id="fw-dsl-box" style="display:none;margin-top:12px;padding:12px;border-radius:8px;background:rgba(15,23,42,.92);color:#e2e8f0;font-size:11.5px;max-height:340px;overflow:auto"></pre>
+    </div>
+
+    <div class="card" style="padding:14px;margin-bottom:14px">
+      <b style="font-size:14px">🧩 组件卡点签名池（跨电脑同型 UI 组件自动聚合）</b>
+      <div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse;font-size:12px">
+        <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.3)"><th style="padding:6px">签名 ID</th><th style="padding:6px">组件家族 / 类型</th><th style="padding:6px">目标站点</th><th style="padding:6px">典型选择器</th><th style="padding:6px">不同电脑数 / 上报数</th><th style="padding:6px">状态</th><th style="padding:6px">操作</th></tr></thead>
+        <tbody id="fw-sigs-body"><tr><td colspan="7" style="padding:10px">暂无卡点签名（各电脑遇到卡点会自动上报）</td></tr></tbody>
+      </table></div>
+    </div>
+
+    <div class="card" style="padding:14px">
+      <b style="font-size:14px">🕒 最近上报与飞轮事件</b>
+      <div id="fw-events" style="font-size:12px;line-height:1.8;margin:8px 0;color:var(--sub,#64748b)"></div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11.5px">
+        <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.3)"><th style="padding:6px">时间</th><th style="padding:6px">电脑</th><th style="padding:6px">站点</th><th style="padding:6px">家族</th><th style="padding:6px">选择器</th><th style="padding:6px">卡点类型</th><th style="padding:6px">状态摘要</th></tr></thead>
+        <tbody id="fw-reports-body"><tr><td colspan="7" style="padding:10px">暂无上报</td></tr></tbody>
+      </table></div>
+    </div>
+  </section>
 </div>
 
 <div class="mask" id="dr-mask"></div>
@@ -699,8 +757,9 @@ async function jpost(u,b){{const r=await fetch(u,{{method:'POST',headers:{{'Cont
 function switchTab(t){{
   S.tab=t;
   document.querySelectorAll('.nav-tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
-  ['feed','issues','members','sops','skills','sentinel'].forEach(k=>{{$('#pane-'+k).hidden=(k!==t);}});
+  ['feed','issues','members','sops','skills','sentinel','components'].forEach(k=>{{$('#pane-'+k).hidden=(k!==t);}});
   if(t==='skills')loadSkills().catch(e=>toast('加载技能失败：'+e.message));
+  if(t==='components')loadComponents().catch(e=>toast('加载组件飞轮失败：'+e.message));
 }}
 
 function renderKpis(){{
@@ -1071,4 +1130,147 @@ loadAll().catch(e=>toast('加载失败：'+e.message));startLive();
     if(t.dataset.tab==='sentinel'){{loadSentinel();}}
   }});
 }})();
+
+let FW_CACHE={{summary:null,nodes:[],recipes:[],sigs:[],reports:[]}};
+const FW_KIND={{covered:'遮挡/弹层拦截',verify_unchanged:'点击后页面无变化',type_value_mismatch:'输入值未生效',popup_not_open:'下拉弹层未展开',miner_block:'矿工发现不可交互',manual:'手动上报组件',input_blocked:'输入受阻',click_fallback:'点击降级',probe_not_ready:'组件未就绪'}};
+const FW_ST={{staging:['待跨机验证','#1d4ed8','rgba(59,130,246,.14)'],active:['已生效下发','#15803d','rgba(34,197,94,.14)'],rolled_back:['已回滚停用','#64748b','rgba(100,116,139,.14)'],rejected:['已驳回','#b91c1c','rgba(239,68,68,.14)'],open:['待挖掘/聚合','#7c3aed','rgba(168,85,247,.12)']}};
+function fwBadge(st){{const b=FW_ST[st]||[st||'unknown','#475569','rgba(148,163,184,.15)'];return `<span style="display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600;color:${{b[1]}};background:${{b[2]}}">${{esc(b[0])}}</span>`;}}
+function fwTime(ts){{if(!ts)return '—';const d=new Date(ts*1000);const diff=Date.now()/1000-ts;const t=d.toLocaleTimeString('zh-CN',{{hour12:false}});return diff<120?`刚刚 (${{t}})`:(diff<3600?`${{Math.floor(diff/60)}} 分钟前`:`${{d.getMonth()+1}}/${{d.getDate()}} ${{t}}`);}}
+async function loadComponents(quiet){{
+  const [sum,nodes,recipes,sigs,reports,probes]=await Promise.all([
+    jget('/api/ext/components/summary'),
+    jget('/api/ext/components/nodes'),
+    jget('/api/ext/components/recipes'),
+    jget('/api/ext/components/signatures'),
+    jget('/api/ext/components/reports?limit=30'),
+    jget('/api/ext/components/probes')
+  ]);
+  FW_CACHE.summary=sum;FW_CACHE.nodes=nodes.nodes||[];FW_CACHE.recipes=recipes.recipes||[];FW_CACHE.sigs=sigs.signatures||[];FW_CACHE.reports=reports.reports||[];
+  const st=sum.stats||{{}};
+  $('#cnt-components').textContent=String(st.recipes_active||0);
+  const kpis=[['在线电脑节点',`${{st.nodes_online||0}} / ${{st.nodes_total||0}}`,'最近 150 秒有心跳的节点'],['累计卡点签名',st.signatures||0,`上报样本 ${{st.reports_total||0}} 条（24h +${{st.reports_24h||0}}）`],['已激活全网配方',st.recipes_active||0,`待验证 ${{st.recipes_staging||0}} · 回滚 ${{st.recipes_rolled_back||0}}`],['多机验证门槛配方',st.recipes_multi_pc_gate||0,`进行中验证任务 ${{st.open_probes||0}} 个`]];
+  $('#fw-kpis').innerHTML=kpis.map(k=>`<div class="card" style="padding:12px"><div class="sub" style="font-size:11.5px">${{esc(k[0])}}</div><div style="font-size:24px;font-weight:700;margin:4px 0">${{esc(String(k[1]))}}</div><div class="sub" style="font-size:11px">${{esc(k[2])}}</div></div>`).join('');
+
+  // Nodes table + target dropdown options
+  const curTarget=$('#fw-target-node').value;
+  const opts=['<option value="">目标电脑：全网可认领</option>'].concat(FW_CACHE.nodes.map(n=>`<option value="${{esc(n.node_id)}}">${{esc((n.label||'未命名电脑')+' ('+n.node_id+')')}}</option>`));
+  $('#fw-target-node').innerHTML=opts.join('');$('#fw-target-node').value=curTarget;
+  const curSp=$('#fw-discover-sp').value;
+  const hostsArr=Array.from(new Set(FW_CACHE.nodes.flatMap(n=>Array.isArray(n.open_hosts)?n.open_hosts:(Array.isArray(n.hosts)?n.hosts:[])))).slice(0,40);
+  $('#fw-discover-sp').innerHTML='<option value="">挖掘范围：目标节点指定站点（或仅该电脑当前打开的站）</option>'+hostsArr.map(h=>`<option value="${{esc(h)}}">${{esc(h)}}</option>`).join('');
+  $('#fw-discover-sp').value=curSp;
+  $('#fw-nodes-body').innerHTML=FW_CACHE.nodes.length?FW_CACHE.nodes.map(n=>{{
+    const online=(sum.server_time||0)-n.last_seen<150;
+    return `<tr style="border-bottom:1px solid rgba(148,163,184,.12)">
+      <td style="padding:6px"><span style="cursor:pointer;text-decoration:underline dotted" data-fw-rename="${{esc(n.node_id)}}" title="点击修改这台电脑的备注名">${{esc(n.label||'未命名电脑')}}</span></td>
+      <td style="padding:6px;font-family:monospace">${{esc(n.node_id)}}</td>
+      <td style="padding:6px;font-family:monospace;color:#64748b">${{esc(n.client_id||'—')}}</td>
+      <td style="padding:6px">${{online?'<span style="color:#16a34a;font-weight:600">● 在线</span>':'<span style="color:#94a3b8">○ 离线</span>'}}</td>
+      <td style="padding:6px">${{esc(fwTime(n.last_seen))}}</td>
+      <td style="padding:6px">${{esc(String((n.reports!=null?n.reports:0)||0))}}</td>
+      <td style="padding:6px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${{esc((n.open_hosts||n.hosts||[]).join(', '))}}">${{esc((n.open_hosts||n.hosts||[]).slice(0,4).join(', ')||'—')}}</td></tr>`;
+  }}).join(''):'<tr><td colspan="7" style="padding:10px">还没有电脑接入。在扩展「设置 → 组件飞轮」开启组件飞轮并确认后端地址指向本中心即可接入。</td></tr>';
+
+  // Recipes table
+  $('#fw-recipes-body').innerHTML=FW_CACHE.recipes.length?FW_CACHE.recipes.map(r=>{{
+    const stMeta=r.status==='staging'?'rgba(59,130,246,.14)':(r.status==='active'?'rgba(34,197,94,.14)':'rgba(100,116,139,.12)');
+    const okCnt=(r.ok_node_count!=null?r.ok_node_count:((r.ok_nodes||[]).length));const votes=`已通过 ${{okCnt}} 台 / 需 ${{r.required_nodes||2}} 台`;
+    return `<tr style="border-bottom:1px solid rgba(148,163,184,.12)">
+      <td style="padding:6px"><div style="font-weight:600">${{esc(r.name||r.id)}}</div><div class="sub" style="font-family:monospace;font-size:11px">${{esc(r.id)}} · ${{esc(r.mode||'dry_run')}}</div></td>
+      <td style="padding:6px">${{fwBadge(r.status)}}</td>
+      <td style="padding:6px"><b>${{esc(votes)}}</b>${{(r.ok_node_labels&&r.ok_node_labels.length)?`<div class="sub" style="font-size:11px">${{esc(r.ok_node_labels.join('、'))}}</div>`:''}}</td>
+      <td style="padding:6px"><span style="color:#16a34a">✓ ${{r.success_count||0}}</span> / <span style="color:#dc2626">✗ ${{r.fail_count||0}}</span></td>
+      <td style="padding:6px">${{r.required_nodes>=2?'多机门槛':'单机门槛'}}</td>
+      <td style="padding:6px;white-space:nowrap">
+        <button class="btn sm" data-fw-view="${{esc(r.id)}}">查看</button>
+        ${{r.status!=='rejected'?`<button class="btn sm pri" data-fw-verify="${{esc(r.id)}}" title="向所选目标电脑或全网派发验证">派验证</button>`:''}}
+        ${{r.status!=='active'?`<button class="btn sm" data-fw-act="promote" data-fw-rid="${{esc(r.id)}}" title="跳过自动门槛手动上架">激活</button>`:''}}
+        ${{r.status==='active'||r.status==='staging'?`<button class="btn sm" data-fw-act="rollback" data-fw-rid="${{esc(r.id)}}" title="回滚后各电脑下次同步立即移除">回滚</button>`:''}}
+      </td></tr>`;
+  }}).join(''):'<tr><td colspan="6" style="padding:10px">暂无配方。下方签名池可一键锻造配方并派发跨机验证。</td></tr>';
+
+  // Signatures table
+  $('#fw-sigs-body').innerHTML=FW_CACHE.sigs.length?FW_CACHE.sigs.map(s=>{{
+    const fp=s.fp||{{}};
+    return `<tr style="border-bottom:1px solid rgba(148,163,184,.12)">
+      <td style="padding:6px;font-family:monospace">${{esc(s.sig_id||s.id)}}</td>
+      <td style="padding:6px">${{esc(fp.family||s.family||'')}}<div class="sub" style="font-size:11px">${{esc(FW_KIND[s.kind]||s.kind||'')}}</div></td>
+      <td style="padding:6px">${{esc(s.site_pattern||'')}}</td>
+      <td style="padding:6px;font-family:monospace;font-size:11px">${{esc(fp.selectorHint||s.selector_hint||'')}}</td>
+      <td style="padding:6px">${{esc(String(s.node_count!=null?s.node_count:'—'))}} 台 / ${{esc(String(s.report_count||0))}} 次</td>
+      <td style="padding:6px">${{fwBadge(s.status||'open')}}</td>
+      <td style="padding:6px"><button class="btn sm pri" data-fw-forge="${{esc(s.sig_id||s.id)}}" title="生成候选配方并立即派发跨机验证">锻造+派验证</button></td></tr>`;
+  }}).join(''):'<tr><td colspan="7" style="padding:10px">暂无卡点签名。电脑端操作遇到遮挡/点击无变化/输入未生效时会自动上报。</td></tr>';
+
+  // Reports and events
+  $('#fw-reports-body').innerHTML=FW_CACHE.reports.length?FW_CACHE.reports.map(r=>{{
+    const fp=r.fp||{{}};const sym=r.symptom||{{}};
+    const brief=sym.reason||sym.error||sym.probeStatus||sym.coveredBy||'—';
+    return `<tr style="border-bottom:1px solid rgba(148,163,184,.1)"><td style="padding:5px">${{esc(fwTime(r.created))}}</td><td style="padding:5px">${{esc(r.node_label||r.node_id||'')}}</td><td style="padding:5px">${{esc(r.host||'')}}</td><td style="padding:5px">${{esc(fp.family||'')}}</td><td style="padding:5px;font-family:monospace">${{esc(fp.selectorHint||'')}}</td><td style="padding:5px">${{esc(FW_KIND[r.kind]||r.kind||'')}}</td><td style="padding:5px;color:#64748b">${{esc(String(brief).slice(0,60))}}</td></tr>`;
+  }}).join(''):'<tr><td colspan="7" style="padding:10px">暂无上报</td></tr>';
+  const evs=(sum.events||[]).slice(0,10);
+  $('#fw-events').innerHTML=evs.length?evs.map(e=>`<div>· [${{esc(fwTime(e.ts))}}] ${{esc(e.text||e.type||'')}}</div>`).join(''):'<div>暂无事件记录</div>';
+  if(!quiet)toast('组件飞轮数据已刷新');
+}}
+
+document.addEventListener('click',async ev=>{{
+  const t=ev.target&&ev.target.closest?ev.target.closest('button,span[data-fw-rename]'):null;
+  if(!t)return;
+  if(S.tab!=='components')return;
+  try{{
+    if(t.dataset.fwRename){{
+      const cur=FW_CACHE.nodes.find(n=>n.node_id===t.dataset.fwRename)||{{}};
+      const lbl=prompt('给这台电脑设置备注名（方便在总控台一眼认出是哪台电脑）：',cur.label||'');
+      if(lbl===null)return;
+      await jpost('/api/ext/components/admin',{{action:'set_node_label',node_id:t.dataset.fwRename,label:lbl}});
+      await loadComponents(true);toast('已保存电脑备注名');
+    }}else if(t.dataset.fwView){{
+      const d=await jget('/api/ext/components/recipes/detail?id='+encodeURIComponent(t.dataset.fwView));
+      const box=$('#fw-dsl-box');box.style.display='block';
+      box.textContent=JSON.stringify({{recipe_id:d.recipe&&d.recipe.id,status:d.recipe&&d.recipe.status,version:d.recipe&&d.recipe.version,sha256:d.recipe&&d.recipe.sha256,sig:d.recipe&&d.recipe.sig,ok_nodes:d.recipe&&d.recipe.ok_nodes,dsl:d.recipe&&d.recipe.dsl,votes:d.votes}},null,2);
+      box.scrollIntoView({{behavior:'smooth',block:'nearest'}});
+    }}else if(t.dataset.fwVerify){{
+      const targetNode=$('#fw-target-node').value||'';
+      const mode=$('#fw-probe-mode').value||'dry_run';
+      let minNodes=Number($('#fw-req-nodes').value)||2;
+      if(targetNode&&minNodes>1&&!confirm('已指定单台目标电脑，是否同时把本次任务的最低通过台数设为 1 台？（点「取消」保持需多台电脑共同通过）'))minNodes=1;
+      if(targetNode)minNodes=1;
+      t.disabled=true;
+      const r=await jpost('/api/ext/components/admin',{{action:'dispatch_probe',kind:'verify_recipe',recipe_id:t.dataset.fwVerify,mode,target_node:targetNode,min_nodes:minNodes}});
+      t.disabled=false;
+      toast(r.ok?'验证任务已派发（目标电脑下次同步时自动执行）':('派发失败：'+(r.error||'')));
+      await loadComponents(true);
+    }}else if(t.dataset.fwAct){{
+      const r=await jpost('/api/ext/components/admin',{{action:t.dataset.fwAct,recipe_id:t.dataset.fwRid}});
+      toast(r.ok?'操作成功：'+r.status:'操作失败：'+(r.error||''));
+      await loadComponents(true);
+    }}else if(t.dataset.fwForge){{
+      const targetNode=$('#fw-target-node').value||'';
+      const mode=$('#fw-probe-mode').value||'dry_run';
+      t.disabled=true;
+      const r=await jpost('/api/ext/components/admin',{{action:'forge_recipe',sig_id:t.dataset.fwForge,mode,required_nodes:Number($('#fw-req-nodes').value)||2}});
+      if(r.ok){{
+        await jpost('/api/ext/components/admin',{{action:'dispatch_probe',kind:'verify_recipe',recipe_id:r.recipe_id,mode,target_node:targetNode,min_nodes:targetNode?1:(Number($('#fw-req-nodes').value)||2)}});
+      }}
+      t.disabled=false;
+      toast(r.ok?'已锻造候选配方 '+(r.recipe_id||'')+' 并派发验证':'锻造失败：'+(r.error||''));
+      await loadComponents(true);
+    }}
+  }}catch(e){{toast('飞轮操作失败：'+e.message);}}
+}});
+
+if($('#fw-btn-refresh'))$('#fw-btn-refresh').addEventListener('click',()=>loadComponents(false));
+if($('#fw-btn-discover'))$('#fw-btn-discover').addEventListener('click',async()=>{{
+  const targetNode=$('#fw-target-node').value||'';
+  const spSel=$('#fw-discover-sp').value||'';
+  if(!targetNode){{toast('请先在「目标电脑」下拉框中选择要派发挖掘任务的那台电脑');return;}}
+  const nodeObj=FW_CACHE.nodes.find(n=>n.node_id===targetNode)||{{}};
+  const sp=spSel||(nodeObj.hosts&&nodeObj.hosts[0])||'';
+  if(!sp){{toast('未获取到该电脑当前打开的站点，请在「挖掘范围」里手动选一个站点域名');return;}}
+  const r=await jpost('/api/ext/components/admin',{{action:'dispatch_probe',kind:'discover_components',site_pattern:sp,target_node:targetNode,min_nodes:1,mode:'dry_run'}});
+  toast(r.ok?'挖掘任务已派发给目标电脑（下次同步自动执行，纯只读扫描）':('派发失败：'+(r.error||'')));
+  await loadComponents(true);
+}});
+setInterval(()=>{{if(typeof S!=='undefined'&&S.tab==='components'){{loadComponents(true).catch(()=>{{}});}}}},10000);
+
 </script></body></html>"""

@@ -31,7 +31,7 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.31.0"
+VERSION = "0.32.0"
 CFG_FILE = os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",
@@ -195,6 +195,11 @@ class _Jobs:
 
 
 JOBS = _Jobs()
+
+
+# v0.32.0 组件飞轮中心：独立 SQLite 库，只存组件结构指纹与验证结果，不存用户输入内容。
+import component_hub as _component_hub
+_component_hub.configure(os.path.join(os.path.dirname(os.path.abspath(__file__)), "component_flywheel.db"))
 
 
 # --------------------------------------------------------------------------
@@ -3239,6 +3244,8 @@ def handle_get(handler, p, qs):
         import sentinel as _sen_eng
         return _sen_eng.handle_get(handler, p, qs)
     q = lambda k, d=None: (qs.get(k, [d])[0] if qs.get(k) else d)  # noqa: E731
+    if p.startswith("/api/ext/components/"):
+        return _component_hub.handle_get(handler, p, qs)
     if p == "/api/ext/release":
         if q("refresh") in ("1", "true"):
             _RELEASE_CACHE["ts"] = 0
@@ -3472,6 +3479,8 @@ def handle_post(handler, p, body):
                                         "has_api_key": bool(str(CFG.get("ai_api_key") or "").strip())})
         except Exception as exc:
             return _send_json(handler, {"ok": False, "error": str(exc)[:200]}, code=400)
+    if p.startswith("/api/ext/components/"):
+        return _component_hub.handle_post(handler, p, body)
     if p == "/api/ext/skills":
         import skill_engine as _sk_eng
         return _sk_eng.handle_post(handler, p, body)

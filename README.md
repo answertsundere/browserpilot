@@ -45,7 +45,7 @@ You need two pieces: a **tiny local backend** on `127.0.0.1:18765` and the **unp
 
 ### Option A — Windows zero-install bundle (recommended, no Python required)
 
-1. Download **`browserpilot-full-0.31.0.zip`** from the [**v0.31.0 release page**](https://github.com/answertsundere/browserpilot/releases/tag/v0.31.0) and extract it anywhere (e.g. `D:\browserpilot`).
+1. Download **`browserpilot-full-0.32.0.zip`** from the [**v0.32.0 release page**](https://github.com/answertsundere/browserpilot/releases/tag/v0.32.0) and extract it anywhere (e.g. `D:\browserpilot`).
 2. Double-click **`start.bat`**. It starts the bundled `browserpilot-server-windows-x64.exe` on `http://127.0.0.1:18765` and opens the local Hub.
 3. Load the extension in Chrome:
    - Open `chrome://extensions` and enable **Developer mode** (top right).
@@ -94,7 +94,7 @@ Then load `extension/` via `chrome://extensions` → **Developer mode** → **Lo
 1. **Chat in the side panel** (make sure it shows **连接中 / 已连接** to `http://127.0.0.1:18765`):
    > *Search for wireless keyboards on this shop site and export the top 10 prices to an Excel file.*
 2. **Compile the finished run**: click **🧬 编译为技能** under the answer. Next time type `/skill ...` (or hit **0 Token 直跑** on the saved workflow card) — it replays deterministically and only calls a model if a step breaks.
-3. **Open the Hub**: visit `http://127.0.0.1:18765/api/ext/hub` for live activity, issues/SOPs, the **⚡ 确定性技能库** (Skill Library) and **📡 事件哨兵** (Event Sentinel).
+3. **Open the Hub**: visit `http://127.0.0.1:18765/api/ext/hub` for live activity, issues/SOPs, the **⚡ 确定性技能库** (Skill Library) and **📡 事件哨兵** (Event Sentinel), plus **🧩 组件飞轮** (Component Flywheel).
 
 ---
 
@@ -121,6 +121,18 @@ Then load `extension/` via `chrome://extensions` → **Developer mode** → **Lo
 - Polls in a silent background tab (or reuses an open matching tab without stealing focus) and reads a CSS selector or page text.
 - Four conditions: `change` (content hash change), `contains`, `not_contains`, `regex` — keyword rules use **False→True edge triggering** so they never spam you. Intervals from 30s.
 - Fires a red `警` badge on the extension icon for 30s, logs to alert history, and can optionally `auto_run` a follow-up prompt or `/skill` playbook.
+
+### 🧩 Component Flywheel — cross-computer UI mining & multi-verified self-healing (new in v0.32.0, opt-in)
+When one operator's Chrome hits a UI quirk (a popup overlay covering the target, a redesigned close button, a stubborn input), other operators running the same site often hit the exact same component. Component Flywheel turns those isolated failures into **shared, verified recipes**:
+
+- **Opt-in & self-hosted**: on the open-source build `flywheelEnabled` is **off by default**. Enable it in **Options → 组件飞轮** and point the extension's backend address (`dash`) to the local or team BrowserPilot server running `server/standalone.py` (or the bundled `.exe`). All hub data lives in a separate SQLite database (`server/component_flywheel.db`).
+- **Structural fingerprints only — never your data**: uploads contain tag/role/safe CSS classes/selector hint/site pattern and stuck type. **No input values, passwords, cookies, tokens, HTML bodies, screenshots or chat messages** ever enter the hub (client + server double redaction). Stealth domains and password fields are excluded.
+- **Central brain (`server/component_hub.py`)**:
+  1. Aggregates stuck reports by `sig_id` into a signature pool and forges a **staging** candidate recipe using a strict **whitelisted JSON DSL** (`dismiss_overlays`, `click_once`, `type_human`, `press_key`, `wait_settle`, `assert`… — **never arbitrary JavaScript**, plus a risky-button filter that refuses submit/pay/delete labels).
+  2. Dispatches cross-machine `verify_recipe` probes. **Dry-run verification is 100% read-only** (measures DOM visibility/overlay/editability, zero clicks or keystrokes). Each `node_id` gets **1 vote**; only after **≥2 distinct computers** pass (configurable `required_nodes`) does it promote to `active` and pack with **SHA-256** + HMAC signature.
+  3. Admins can also dispatch `discover_components` mining tasks to **one specific computer** or the whole fleet, or override mode (`dry_run` vs `live`) and thresholds in the Hub UI.
+- **Zero-LLM local self-heal**: once an `active` recipe is pulled (every 3 minutes via alarm, on demand, or after a probe completes), the extension uses it directly on the next matching stuck action — runs the recipe's live steps and retries once, **0 model tokens**. Success/failure feedback is reported back; recipes with repeated live failures roll back automatically, and manual rollback/reject removes them from every client on the next sync.
+- **Hub & mining pools**: open `http://127.0.0.1:18765/api/ext/hub` → **「🧩 组件飞轮」** to see online computer nodes (click a name to set a friendly label like "运营-小张"), target a specific computer to mine components on its currently open pages, inspect recipe DSL JSON, dispatch verification, promote or rollback. Mined components also populate a shared component pool (`component_pool`) for future locator resolution.
 
 ### 🔌 API Sense Replay (`browser_api`)
 - Records the read-only XHR/fetch templates a page already makes (headers `Cookie`, `Authorization`, `sign`, `token` stripped; URL credentials masked).
@@ -150,6 +162,7 @@ Then load `extension/` via `chrome://extensions` → **Developer mode** → **Lo
 │    ├─ ext_api.py         18 tools · confirm gate · run_chat loop · hard-risk breaker │
 │    ├─ skill_engine.py    Trace-to-Skill 2.0 compile / slot binding / self-heal       │
 │    ├─ sentinel.py        Edge-triggered monitors & background probe dispatch        │
+│    ├─ component_hub.py   Component flywheel: cross-PC verification & recipe packs    │
 │    ├─ hub_studio.py      Local Hub UI (/api/ext/hub)                                 │
 │    └─ artifact_studio.py HTML / XLSX (stdlib OOXML fallback) / SVG deliverables      │
 └─────────────────────────────────────────────────────────────────────────────────────┘
@@ -165,6 +178,7 @@ Then load `extension/` via `chrome://extensions` → **Developer mode** → **Lo
 | `GET/POST /api/ext/config`, `GET /api/ext/tools` | Live model / stealth / cooldown configuration and tool schemas |
 | `GET /api/ext/hub` | Local management Hub (activity, issues, members, SOPs, skills, sentinel) |
 | `GET /api/ext/release`, `GET /api/ext/release/download` | Extension self-update metadata and package download |
+| `GET/POST /api/ext/components/*` | Component flywheel (`summary`/`nodes`/`recipes`/`signatures`/`reports`/`probes`/`pool`/`bundle` GET; `report`/`probe/claim`/`probe/result`/`recipe/feedback`/`admin` POST) |
 
 ---
 
@@ -174,6 +188,7 @@ Then load `extension/` via `chrome://extensions` → **Developer mode** → **Lo
 - **Origin / Host CSRF & DNS-rebinding protection**: `Origin` headers are validated against extension origins (`chrome-extension://...`), loopback and same-Host origins; `Access-Control-Allow-Origin` reflects trusted origins only, never `*`. Evil cross-site pages get HTTP **403**.
 - **Strict browser routing**: relay jobs require a non-empty `client_id` (no broadcast tasks) and job results are verified against the submitting `client_id` so two Chrome profiles can never steal each other's jobs.
 - **Passwords stay local**: account passwords live in `chrome.storage.local`. Password fields trigger a human handoff (`password_field`) unless you explicitly allow auto-fill in your local policy; typed password values are masked in recorded workflows (`***`) and never written into skill files or traces in plaintext.
+- **Component flywheel is opt-in and data-minimized**: open-source builds default `flywheelEnabled: false`. Even when enabled, only structural element fingerprints (tag/role/sanitized classes/selector hint) and stuck-type metadata go to the configured hub (`dash`) — never input values, passwords, cookies or screenshots. Recipes are pure JSON DSL (no JS) with SHA-256 integrity checks and multi-computer promotion.
 - **What goes to the model**: page snapshots (DOM summaries, item text, bounding boxes), tool results and conversation context go to **the model endpoint you configure** (`ai_url`). Set up a local Ollama/vLLM endpoint if you want zero data leaving your LAN.
 
 ---
@@ -189,6 +204,7 @@ python -X utf8 tests/test_v031.py
 # CI / headless servers without Chrome (exact commands GitHub Actions runs)
 python tests/test_suite.py --no-browser
 python tests/test_v031.py --no-browser
+python tests/test_v032_flywheel.py --no-browser   # Component flywheel contracts (add without --no-browser for real 3-Chrome E2E)
 
 # Build extension zip into dist/ (runs built-in forbidden-token leak audit)
 python build.py

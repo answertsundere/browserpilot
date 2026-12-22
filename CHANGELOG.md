@@ -2,6 +2,30 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.32.0 — Component Flywheel (multi-computer UI mining, cross-machine verification & self-healing recipes)
+
+### Component Flywheel (`extension/component_flywheel.js` + `server/component_hub.py`)
+- **Self-hosted "central brain" component hub** (pure Python stdlib + SQLite WAL, `server/component_flywheel.db`): aggregates UI component fingerprints and *stuck* reports from multiple computers, forges pure-JSON DSL repair recipes, dispatches cross-machine verification tasks, packs and distributes only **activated** recipes, and rolls them back automatically on failures.
+- **What it collects (privacy-first by design)**:
+  - Component structure fingerprint only: tag, ARIA role, up to 6 non-sensitive CSS classes (hash-like/numeric classes stripped), popup presence, sanitized selector hint and a coarse family label (`button`, `input_text`, `combobox`, `modal_close`, etc.).
+  - Stuck type (`covered`, `type_value_mismatch`, `verify_unchanged`, `input_blocked`, `miner_block`), URL path template (numeric/ID segments normalized) and site pattern.
+  - **Never collected or uploaded**: input values, passwords, cookies, tokens, page HTML bodies, screenshots or chat history. Server-side `sanitize` recursively strips sensitive keys and masks digit runs.
+- **Stuck triggers**: click covered / no effect (`value_ok:false` / `verify_unchanged`), `type` value mismatch, non-idempotent safe types (`click`/`type` only — payment/submit/delete controls are never retried or clicked by recipes, blocked by an action-risk filter).
+- **Cross-machine multi-vote promotion (`staging` → `active`)**:
+  - First stuck report auto-forges a candidate **staging** recipe from a whitelisted DSL grammar (`dismiss_overlays`, `wait_settle`, `scroll_into_view`, `click_once`, `focus`, `type_human`, `press_key`, `assert` — **no arbitrary JS**, strict selector sanitizer, step & click budgets).
+  - Hub dispatches `verify_recipe` tasks; by default **≥2 distinct computers** must pass dry-run (`dry_run` = read-only DOM measurement, **zero clicks, zero typing, zero popup closing**) before the recipe becomes `active`. One vote per `node_id` (database `PRIMARY KEY(task_id, node_id)`), 90-second claim leases, targeted dispatch to a specific computer supported (`target_node` runs even when that PC's background `autoProbe` is off).
+  - Packaged recipes carry **SHA-256** of canonical `dsl_json` (verified in JS before caching) plus a **HMAC-SHA256** signature on the server.
+- **Automatic self-heal at the browser edge**:
+  - `sw.js` wraps `click` / `type` / `key` failures (via `ComponentFlywheel.maybeSelfHeal`): if a matching `active` recipe is cached locally (`chrome.storage.local.flywheelRecipes`), it executes the recipe's live steps (`type` via L1 humanized input with `${value}` slot, `click` via safe coordinate targeting that refuses submit/pay/delete labels), then retries the original operation once.
+  - Success is reported back to `/api/ext/components/recipe/feedback`; ≥4 failures with failures > successes auto-rolls back the recipe. Hub manual `rollback` / `reject` removes it from clients on their next pull (`version_tag` short-circuit avoids redundant downloads).
+- **Two-level mining pools**:
+  - Local per-browser component pool + Hub shared `component_pool` (`/api/ext/components/pool`) fed by periodic `mine_components` page mining and on-demand `discover_components` probes (admin can target one specific computer or a site pattern).
+- **Hub UI**: new **「🧩 组件飞轮」** tab at `/api/ext/hub` (KPIs, computer node table with editable friendly labels, target-machine selector for mining, recipes with DSL inspector / dispatch verification / promote / rollback, stuck signature pool with 1-click forge+verify, recent reports & audit events, auto-refresh every 10s).
+- **Options card & endpoints**:
+  - Options → 「组件飞轮」 card: `flywheelEnabled`, `flywheelAutoProbe`, `flywheelDomains` (domain allowlist), `flywheelNodeLabel` (computer nickname), manual "立即挖掘本页组件" and "立即同步配方" buttons, live status. **Open-source edition defaults OFF (`flywheelEnabled: false`, `flywheelAutoProbe: false`)** — strictly opt-in. Uses the existing configured backend (`dash` URL) so personal local setups need zero extra config; to point to a team hub just set the backend address to that hub.
+  - New HTTP endpoints under `/api/ext/components/` (all protected by existing `BP_TOKEN` auth + Origin CSRF guard): `summary`, `nodes`, `recipes`, `recipe`, `signatures`, `reports`, `probes`, `pool`, `bundle` (GET); `report`, `probe/claim`, `probe/result`, `recipe/feedback`, `admin` (POST).
+- **Tests & CI**: `tests/test_v032_flywheel.py` covers DSL whitelist/sanitizer, Python↔JS SHA-256 & `sig_id` parity, privacy redaction, HTTP routes, Hub HTML/JS syntax, and a **real 3-Chrome-instance cross-machine E2E** (A reports stuck → auto-forge staging → B dry-run vote keeps staging & zero side effects → C second vote promotes to active → tampered `sha256` rejected → A auto-heals and retries successfully → targeted probe runs only on designated PC even with `autoProbe` off → rollback revokes client cache). Also fixed a latent SQL error in `list_probes` (`mode` column belongs to `probe_tasks`, not `probe_votes`).
+
 ## v0.31.0 — Two-tier input, Stealth mode & hard-risk circuit breaker
 
 ### Input engine (`backend: "auto" | "dom" | "cdp"`)
