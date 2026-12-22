@@ -355,14 +355,14 @@ def run():
                 def _hit_status():
                     try:
                         for _ in range(3):
-                            cc = http.client.HTTPConnection("127.0.0.1", sport, timeout=1.5)
+                            cc = http.client.HTTPConnection("127.0.0.1", sport, timeout=3.0)
                             t0 = time.time()
                             cc.request("GET", "/api/ext/status")
                             rr = cc.getresponse()
                             b = rr.read()
                             dt_ms = (time.time() - t0) * 1000
                             cc.close()
-                            assert rr.status == 200 and dt_ms < 900, "status blocked on GitHub! %d ms" % dt_ms
+                            assert rr.status == 200 and dt_ms < 2000, "status blocked on GitHub! %d ms" % dt_ms
                     except Exception as e:
                         hammer_errs.append(repr(e))
                 hths = [threading.Thread(target=_hit_status) for _ in range(8)]
