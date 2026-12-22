@@ -2,8 +2,8 @@
 "use strict";
 (() => {
   const $ = (s) => document.querySelector(s);
-  const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:8765" };
-  const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "BrowserPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:8765", modes: {}, idleText: {} };
+  const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765" };
+  const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "BrowserPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:18765", modes: {}, idleText: {} };
   const MODES = PROFILE.modes || {};
   const IDLE_TEXT = PROFILE.idleText || {};
   const THEME = window.__agentTheme;
@@ -17,7 +17,7 @@
   if (PROFILE.brandName) $("#brand-name").textContent = PROFILE.brandName;
   document.title = PROFILE.brandFull || PROFILE.brandName || "BrowserPilot";
 
-  let DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:8765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "" };
+  let DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "" };
   let cfg = Object.assign({}, DEF);
   let safetyMode = "auto";
   const safetyTrigger = $("#safety-trigger"), safetyMenu = $("#safety-menu"), safetyLabel = $("#safety-label");
@@ -163,15 +163,61 @@
     }
     return out;
   }
+  let lastNonResumePrompt = "";
+  let lastResumeSentAt = 0;
+
+  function buildResumePrompt(reason, customText) {
+    if (customText) return customText;
+    const parts = [];
+    if (reason && /验证|滑块|验证完成|验证遮挡/.test(reason)) {
+      parts.push("我已完成页面验证，请确认页面已进入正常状态");
+    } else {
+      parts.push("请继续完成刚才未完成的任务");
+    }
+    if (curLedger.length) {
+      const seen = curLedger.slice(-10).map((x) => x.title + (x.price ? "(" + x.price + ")" : "")).join("、");
+      parts.push("已采集 " + curLedger.length + " 项（" + seen + "），跳过已完成项，从下一个继续");
+    } else if (lastNonResumePrompt) {
+      parts.push("原始目标：" + lastNonResumePrompt.slice(0, 160));
+    }
+    parts.push("先重新读取当前页面快照确认现状，不要从头重复已完成的步骤。");
+    return parts.join("。") + "。";
+  }
+
+  function attachInlineResume(sh, reason, customResume) {
+    if (!sh || !sh.root) return;
+    let bar = sh.root.querySelector(".bp-resume-bar");
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.className = "bp-resume-bar";
+      bar.style.cssText = "display:flex;align-items:center;gap:8px;margin:8px 0 4px;padding:9px 11px;border-radius:10px;border:1px solid rgba(217,119,6,.35);background:rgba(217,119,6,.08);font-size:12px;line-height:1.4;flex-wrap:wrap";
+      sh.root.appendChild(bar);
+    }
+    bar.innerHTML = '<span style="flex:1;min-width:140px;color:var(--text-secondary,#64748b)">' +
+      (reason ? ("未完成原因：" + String(reason).slice(0, 90)) : "任务未完成，可从中断处继续") + '</span>' +
+      '<button type="button" class="bp-inline-resume" style="padding:5px 12px;border-radius:8px;border:0;background:#c96442;color:#fff;font-weight:600;font-size:12px;cursor:pointer">断点续跑</button>';
+    const btn = bar.querySelector(".bp-inline-resume");
+    btn.addEventListener("click", () => {
+      if (busy) return;
+      const now = Date.now();
+      if (now - lastResumeSentAt < 2500) return;
+      lastResumeSentAt = now;
+      bar.querySelectorAll("button").forEach((b) => { b.disabled = true; b.style.opacity = ".55"; });
+      btn.textContent = "续跑中…";
+      const promptTxt = buildResumePrompt(reason, customResume);
+      send(promptTxt);
+    });
+  }
+
   function renderLedger() {
     if (!ledgerWrap) return;
-    if (!curLedger.length) { ledgerWrap.hidden = true; ledgerSheet.hidden = true; return; }
+    // v0.30.0 修复：非表格任务 ledger 为空时只要 ledgerPartial=true 也展示续跑栏，让「断点续跑」按钮必定可达
+    if (!curLedger.length && !ledgerPartial) { ledgerWrap.hidden = true; ledgerSheet.hidden = true; return; }
     ledgerWrap.hidden = false;
-    ledgerCount.textContent = "已采集 " + curLedger.length + " 项" + (ledgerPartial ? " · 可续跑" : "");
+    if (ledgerCount) ledgerCount.textContent = curLedger.length
+      ? ("已采集 " + curLedger.length + " 项" + (ledgerPartial ? " · 可续跑" : ""))
+      : "任务部分完成 · 可断点续跑";
     ledgerResume.hidden = !(ledgerPartial && !busy);
-    ledgerTbody.innerHTML = curLedger.slice(-80).map((r) =>
-      `<tr><td title="${esc(r.url || r.title || "")}">${esc(r.title || r.url || "—")}</td><td>${esc(r.price || "—")}</td><td title="${esc(r.spec || "")}">${esc(r.spec || "—")}</td></tr>`
-    ).join("");
   }
   function mergeLedgerItems(items) {
     if (!Array.isArray(items) || !items.length) return;
@@ -229,9 +275,11 @@
   });
   if (ledgerResume) ledgerResume.addEventListener("click", () => {
     if (busy) return;
-    const seen = curLedger.slice(-10).map((x) => x.title + (x.price ? "(" + x.price + ")" : "")).join("、");
+    const now = Date.now();
+    if (now - lastResumeSentAt < 2500) return;
+    lastResumeSentAt = now;
     needsHistorySummary = true;
-    send("请继续刚才未完成的采集任务（已采集 " + curLedger.length + " 项：" + seen + "）。跳过已完成项，从下一个继续。");
+    send(buildResumePrompt(""));
   });
   async function renderHistPanel() {
     if (!histPanel) {
@@ -391,9 +439,17 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   async function loadCfg() {
-    cfg = Object.assign({}, DEF, await chrome.storage.local.get(DEF));
-    if (!cfg.clientId) { cfg.clientId = "ext-" + Math.random().toString(36).slice(2, 10); await chrome.storage.local.set({ clientId: cfg.clientId }); }
-    applySafetyUI(cfg.safetyMode || "auto");
+  cfg = Object.assign({}, DEF, await chrome.storage.local.get(DEF));
+  // v0.30.0：clientId 统一由 SW clientId() 原子分配与读取，杜绝侧栏与 SW 各自生成导致任务无人执行/串号
+  try {
+    const r = await chrome.runtime.sendMessage({ type: "ensureClientId" });
+    if (r && r.ok && r.clientId) cfg.clientId = r.clientId;
+  } catch (_) {}
+  if (!cfg.clientId) {
+    const s = await chrome.storage.local.get({ clientId: "" });
+    cfg.clientId = s.clientId || ("ext-" + Math.random().toString(36).slice(2, 10));
+    await chrome.storage.local.set({ clientId: cfg.clientId });
+  }    applySafetyUI(cfg.safetyMode || "auto");
   }
   const api = (path) => cfg.dash.replace(/\/$/, "") + path;
   const hdr = (extra) => { const h = Object.assign({ "Content-Type": "application/json" }, extra || {}); if (cfg.token) h["Authorization"] = "Bearer " + cfg.token; return h; };
@@ -821,24 +877,98 @@
     card.querySelector(".sess").addEventListener("click", () => decide("allow_session"));
   }
   function handoffCard(sh, data) {
-    ensureExecVisible(sh);
-    sh.execGroup.classList.remove("collapsed");
-    sh.execHd.setAttribute("aria-expanded", "true");
-    sh.execTitle.textContent = "等待你完成页面验证";
-    const d = data || {};
-    const msg = String(d.message || "请在当前页面手动完成滑块 / 验证码 / 扫码验证。");
-    const resumeText = String(d.resume_text || "我已完成页面验证，请继续完成我刚才的任务。");
-    const card = el(`<div class="handoff"><div class="handoff-t">需要你完成页面验证</div><div class="handoff-b"></div><div class="handoff-acts"><button class="handoff-btn" type="button">已完成验证 · 继续任务</button><span class="handoff-st"></span></div></div>`);
-    card.querySelector(".handoff-b").textContent = msg;
-    const btn = card.querySelector(".handoff-btn"), st = card.querySelector(".handoff-st");
-    btn.addEventListener("click", () => {
-      if (busy) return;
-      btn.disabled = true;
-      st.textContent = "正在继续原任务…";
-      send(resumeText);
-    });
+    data = data || {};
+    const card = el(`<div class="handoff"></div>`);
+    const kind = String(data.kind || "verification");
+    const isSkillHeal = kind === "skill_heal" || data.source === "skill_engine";
+    const rawMsg = data.message || (isSkillHeal ? "确定性技能暂停，可人工处理后继续执行。" : "当前页面遇到滑块/验证码等安全验证，需要人工完成。");
+    const resumeDefault = data.resume_text || (isSkillHeal ? "继续执行技能" : "我已完成页面验证，请先确认页面已进入正常状态，再继续完成我刚才的任务。");
+    card.innerHTML = `
+      <div class="ho-ic">${isSkillHeal ? "⚡" : "🧑‍✈️"}</div>
+      <div class="ho-bd">
+        <b>${isSkillHeal ? "技能执行已暂停 · 交回人工" : (kind === "login" ? "需要登录账号" : "需要人工完成页面验证")}</b>
+        <p>${esc(rawMsg)}</p>
+        <div class="ho-sig" style="font-size:11.5px;margin:4px 0;color:var(--text-tertiary,#94a3b8)">${isSkillHeal ? "可直接在页面处理后点下方按钮续跑，或手动调整后让 AI 自愈接管" : "信号 1/2：服务端已检测到异常 · 正在复核页面实时状态…"}</div>
+        <div class="ho-acts" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+          <button type="button" class="ho-btn" ${isSkillHeal ? "" : "disabled"}>${isSkillHeal ? "已完成处理 · 继续执行" : "复核中…"}</button>
+          ${isSkillHeal ? "" : '<button type="button" class="ho-alt-btn" style="padding:5px 10px;border-radius:8px;border:1px solid var(--border,rgba(148,163,184,.35));background:transparent;font-size:11.5px;cursor:pointer">页面没有验证？直接继续</button>'}
+        </div>
+      </div>`;
     sh.procs.appendChild(card);
-    scrollBottom();
+    if (!sh.execGroup.hidden) { sh.execGroup.classList.remove("collapsed"); sh.execHd.setAttribute("aria-expanded", "true"); }
+    proc(sh, "handoff-" + Date.now(), isSkillHeal ? "技能暂停等待人工 · 完成后点「继续执行」" : "等待你手动完成页面验证 · 完成后点下方按钮续跑", "needs_human", null);
+
+    const btn = card.querySelector(".ho-btn");
+    const altBtn = card.querySelector(".ho-alt-btn");
+    const sigEl = card.querySelector(".ho-sig");
+    let liveSignal2 = isSkillHeal;
+    let pollTimer = null;
+
+    async function confirmSignal2() {
+      if (card.dataset.done === "1") return;
+      try {
+        const ctx = lastCtx || {};
+        const snap = await chrome.runtime.sendMessage({ type: "browserOp", op: "snapshot", args: { tab_id: ctx.tab_id || undefined, max_chars: 700 } });
+        const cap = (snap && snap.capabilities) || {};
+        const u = String((snap && (snap.url || (snap.page && snap.page.url))) || ctx.url || "");
+        const hasOv = !!(cap.verification_overlay || cap.has_verification_overlay || (snap && snap.verification_overlay));
+        const loginUrl = /login|signin|passport/i.test(u) && kind === "login";
+        liveSignal2 = !!(hasOv || loginUrl);
+        if (liveSignal2) {
+          sigEl.textContent = "✓ 已双重确认页面确有验证/登录遮挡（信号 2/2 复核通过）· 请在页面完成操作";
+          sigEl.style.color = "#d97706";
+          btn.disabled = false;
+          btn.textContent = "已完成验证 · 继续任务";
+        } else {
+          sigEl.textContent = "✓ 信号 2/2 复核：当前页面未检测到可见验证弹层（可能已完成或误报）";
+          sigEl.style.color = "#0f766e";
+          btn.disabled = false;
+          btn.textContent = "页面已正常 · 立即继续任务";
+        }
+      } catch (_) {
+        sigEl.textContent = "信号 2/2 复核超时（标签页可能未响应）· 确认已完成验证后可直接点击继续";
+        btn.disabled = false;
+        btn.textContent = "已完成验证 · 继续任务";
+      }
+    }
+
+    function fireResume(customTxt, triggerLabel) {
+      if (card.dataset.done === "1" || busy) return;
+      const now = Date.now();
+      if (now - lastResumeSentAt < 8000) {
+        sigEl.textContent = "刚发送过续跑指令（8 秒冷却保护中），请等待当前轮返回后再操作，避免重复触发。";
+        sigEl.style.color = "#d97706";
+        return;
+      }
+      lastResumeSentAt = now;
+      card.dataset.done = "1";
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+      btn.textContent = "已发送继续指令 ✓";
+      card.style.opacity = ".78";
+      ledgerPartial = false;
+      renderLedger();
+      const rt = customTxt || (btn.textContent.indexOf("立即") >= 0 || (liveSignal2 === false && !isSkillHeal)
+        ? "当前页面已确认无验证弹层，请直接继续完成我刚才的任务（禁止再次声称存在验证，若遇失败请换定位方式继续执行）。"
+        : resumeDefault);
+      needsHistorySummary = true;
+      send(rt || resumeDefault);
+    }
+
+    btn.addEventListener("click", () => fireResume(null));
+    if (altBtn) altBtn.addEventListener("click", () => {
+      fireResume("经我确认当前页面没有验证码或滑块遮挡，请立即继续执行原任务。若再次遇到操作失败，请优先换 text/selector 定位或滚动后重试，不要直接判定为风控验证。");
+    });
+
+    if (!isSkillHeal) {
+      confirmSignal2();
+      // 后台自动复查一次（4s 后）：若用户手快已完成验证，按钮文案自动变为「立即继续任务」
+      let polls = 0;
+      pollTimer = setInterval(() => {
+        if (card.dataset.done === "1" || busy || ++polls >= 4) { clearInterval(pollTimer); pollTimer = null; return; }
+        confirmSignal2();
+      }, 4000);
+    }
   }
   function proc(sh, key, label, st, ms) {
     ensureExecVisible(sh);
@@ -994,7 +1124,7 @@
     agentState("idle", "已停止");
     try { if (curCtrl) curCtrl.abort(); } catch (_) {}
   }
-  async function send(text) {
+  async function send(text, extraCtx) {
     if (busy) return;
     text = (text || input.value).trim(); if (!text) return;
     lastUserPrompt = text;
@@ -1008,7 +1138,7 @@
     sessSave();
     addMsg("user", text);
     const sh = aiShell();
-    lastCtx = await pageContext();
+    lastCtx = Object.assign({}, await pageContext(), extraCtx || {});
     lastCtx.mode = mode;
     lastCtx.safety_mode = safetyMode;
     lastCtx.readonly_domains = parseReadonlyDomains(cfg.readonlyDomains);
@@ -1033,6 +1163,8 @@
       const res = await fetch(api("/api/ext/ai/chat"), { method: "POST", headers: hdr({ Accept: "text/event-stream" }), body: JSON.stringify(body), signal: ctrl.signal });
       if (!res.ok) throw new Error("看板返回 " + res.status + "：" + (await res.text()).slice(0, 300));
       const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
+      let gotFinalAnswer = false, gotDone = false, gotError = false, gotHandoff = false;
+      if (text && !/^(请继续|我已完成|经我确认|当前页面已确认)/.test(text)) lastNonResumePrompt = text;
       let streamTxt = "";
       const bbSteps = [];
       const handle = (ev, data) => {
@@ -1040,7 +1172,7 @@
         else if (ev === "think_delta") { thinkDelta(sh, data && data.text); }
         else if (ev === "think") { think(sh, data.text, data.ms); agentState("thinking", "正在思考…"); }
         else if (ev === "confirm") { confirmCard(sh, data); agentState("confirm", "等你确认：" + (data.label || data.tool)); }
-        else if (ev === "handoff") { handoffCard(sh, data); if (curLedger.length) { ledgerPartial = true; renderLedger(); } syncPageFx(false, "idle", "等你完成页面验证"); agentState("idle", "等你完成页面验证…"); }
+        else if (ev === "handoff") { gotHandoff = true; handoffCard(sh, data); ledgerPartial = true; renderLedger(); syncPageFx(false, "idle", "等你完成页面验证"); agentState("idle", "等你完成页面验证…"); }
         else if (ev === "ledger") {
           if (data && Array.isArray(data.items)) mergeLedgerItems(data.items);
           else if (data && data.latest) mergeLedgerItems([data.latest]);
@@ -1064,11 +1196,33 @@
           agentState(acting ? "acting" : "thinking", data.status === "running" ? (data.label || "正在处理…") : (data.status === "denied" ? "已按你的拒绝跳过" : "整理结果中…"));
           if (ghostShown && data.status !== "running" && CONFIRM_TOOLS.test(data.tool || "")) ghost("hide", null, { dismiss: data.status !== "ok" });
         }
+        else if (ev === "skill_match") {
+          closeLiveThink(sh);
+          proc(sh, "skill:match:" + String(data.skill_id || "x"), "⚡ 命中确定性技能「" + (data.title || "") + "」，0 Token 直接回放（" + (data.steps || 0) + " 步）", "ok", 0);
+          agentState("acting", "正在按确定性技能回放（0 模型 Token）…");
+        }
+        else if (ev === "skill_heal_start") {
+          closeLiveThink(sh);
+          proc(sh, "skill:heal:" + String(data.step_index), "🩹 第 " + (Number(data.step_index) + 1) + " 步定位失效，高速模型局部自愈中…", "running", null);
+          agentState("thinking", "DOM 结构有变化，正在局部自愈定位器…");
+        }
+        else if (ev === "skill_healed") {
+          proc(sh, "skill:heal:" + String(data.step_index), "✓ 第 " + (Number(data.step_index) + 1) + " 步已自愈并热更新技能库，继续 0 Token 回放", "ok", null);
+          agentState("acting", "自愈完成，继续确定性回放…");
+        }
+        else if (ev === "skill_heal_fail") {
+          proc(sh, "skill:heal:" + String(data.step_index), "局部自愈未完成，已把断点上下文交给完整模型接管", "fail", data.ms);
+          agentState("thinking", "正在切换完整模型继续任务…");
+        }
+        else if (ev === "skill_done") {
+          agentState("idle", "确定性技能回放完成（节省约 " + ((data.tokens_saved || 0) || "") + " tokens）");
+        }
         else if (ev === "job") { agentState("acting", data.label || "正在操作页面…"); }
         else if (ev === "images") { renderImages(sh, data.images, data.prompt); agentState("thinking", "已生成 " + ((data.images || []).length) + " 张图片"); }
         else if (ev === "artifact") { renderArtifact(sh, data); agentState("thinking", "已生成交付物：" + ((data && data.title) || "")); }
         else if (ev === "shot") { renderShot(sh, data); agentState("thinking", "已截图并标注 " + (((data && data.marks) || []).length) + " 个元素"); }
         else if (ev === "answer") {
+          gotFinalAnswer = true;
           closeLiveThink(sh);
           sh.bub.style.display = ""; sh.bub.innerHTML = md(data.content); sh.foot.style.display = "";
           const count = Array.isArray(data.steps) ? data.steps.length : (data.steps || 0);
@@ -1106,9 +1260,25 @@
           if (!sh.root.querySelector(".fb-bar")) {
             let host = "";
             try { host = lastCtx.url ? new URL(lastCtx.url).hostname : ""; } catch (_) {}
-            const fbBar = el(`<div class="fb-bar"><div class="fb-acts"><button type="button" class="fb-btn fb-copy" title="复制回答">复制</button><button type="button" class="fb-btn fb-up" title="标记回答好用">👍 好用</button><button type="button" class="fb-btn fb-down" title="把问题回传到团队问题池">👎 报问题</button><button type="button" class="fb-btn fb-flow" title="保存为本机快捷工作流卡片">⚡ 存为工作流</button>${bbSteps.length ? '<button type="button" class="fb-btn fb-sop" title="把本轮成功步骤沉淀为全员共享流程">📌 记为共享流程</button>' : ''}<span class="fb-msg"></span></div><div class="fb-form" hidden></div></div>`);
+            const fbBar = el(`<div class="fb-bar"><div class="fb-acts"><button type="button" class="fb-btn fb-copy" title="复制回答">复制</button><button type="button" class="fb-btn fb-up" title="标记回答好用">👍 好用</button><button type="button" class="fb-btn fb-down" title="记录回答的问题反馈">👎 报问题</button><button type="button" class="fb-btn fb-flow" title="保存为本机快捷工作流卡片">⚡ 存为工作流</button><button type="button" class="fb-btn fb-skill" title="把本轮工具调用编译成可 0 Token 确定性回放、支持局部自愈的技能">🧬 编译为技能</button>${bbSteps.length ? '<button type="button" class="fb-btn fb-sop" title="把本轮成功步骤沉淀为全员共享流程">📌 记为共享流程</button>' : ''}<span class="fb-msg"></span></div><div class="fb-form" hidden></div></div>`);
             const fbMsg = fbBar.querySelector(".fb-msg"), fbForm = fbBar.querySelector(".fb-form");
             const copyBtn = fbBar.querySelector(".fb-copy"), upBtn = fbBar.querySelector(".fb-up"), downBtn = fbBar.querySelector(".fb-down"), sopBtn = fbBar.querySelector(".fb-sop"), flowBtn = fbBar.querySelector(".fb-flow");
+            const skillBtn = fbBar.querySelector(".fb-skill");
+            if (skillBtn) skillBtn.addEventListener("click", async () => {
+              skillBtn.disabled = true;
+              fbMsg.textContent = "正在编译…";
+              try {
+                const rr = await fetch(api("/api/ext/skills"), { method: "POST", headers: hdr({ "Content-Type": "application/json" }), body: JSON.stringify({ action: "compile_conversation", conversation_id: convId, title: text.slice(0, 28), host }) });
+                const jj = await rr.json();
+                if (jj && jj.ok && jj.skill) {
+                  skillBtn.textContent = "✓ 已编译(" + jj.skill.steps.length + "步)";
+                  fbMsg.textContent = "已编译为确定性技能，下次相似指令自动 0 Token 回放";
+                } else {
+                  skillBtn.disabled = false;
+                  fbMsg.textContent = "编译失败：" + ((jj && jj.error) || "有效工具步骤不足 2 步");
+                }
+              } catch (e) { skillBtn.disabled = false; fbMsg.textContent = "编译请求失败"; }
+            });
             copyBtn.addEventListener("click", () => copyText(String(data.content || ""), copyBtn));
             if (flowBtn) flowBtn.addEventListener("click", () => {
               openFlowEditorWithDraft({
@@ -1142,7 +1312,7 @@
                 sub.disabled = true;
                 try {
                   const rr = await fetch(api("/api/ext/evolve/feedback"), { method: "POST", headers: hdr({ "Content-Type": "application/json" }), body: JSON.stringify(Object.assign(basePayload(), { rating: "down", note: inp.value.trim().slice(0, 300) })) });
-                  if (rr.ok) { fbForm.hidden = true; downBtn.disabled = true; fbMsg.textContent = "已回传团队问题池"; }
+                  if (rr.ok) { fbForm.hidden = true; downBtn.disabled = true; fbMsg.textContent = "已记录反馈"; }
                   else { sub.disabled = false; fbMsg.textContent = "提交失败"; }
                 } catch (_) { sub.disabled = false; fbMsg.textContent = "网络错误"; }
               });
@@ -1159,7 +1329,7 @@
                 sub.disabled = true;
                 try {
                   const rr = await fetch(api("/api/ext/evolve/sops"), { method: "POST", headers: hdr({ "Content-Type": "application/json" }), body: JSON.stringify({ action: "create", host, title, q: text.slice(0, 200), author: cfg.operatorName || cfg.clientId || "", steps: bbSteps.map((s) => ({ tool: s.tool, label: s.label, status: s.status })) }) });
-                  if (rr.ok) { fbForm.hidden = true; sopBtn.disabled = true; fbMsg.textContent = "已存入团队共享流程，全员可用"; }
+                  if (rr.ok) { fbForm.hidden = true; sopBtn.disabled = true; fbMsg.textContent = "已保存为共享流程"; }
                   else { sub.disabled = false; fbMsg.textContent = "保存失败"; }
                 } catch (_) { sub.disabled = false; fbMsg.textContent = "网络错误"; }
               });
@@ -1171,12 +1341,15 @@
           syncPageFx(false, "idle", "任务完成");
           agentState("idle", "完成");
         }
-        else if (ev === "done") { }
+        else if (ev === "done") { gotDone = true; }
         else if (ev === "error") {
+          gotError = true;
           const em = data.message || "出错了";
           addMsg("err", em);
           curMessages.push({ role: "err", text: em, at: Date.now() });
-          if (curLedger.length) { ledgerPartial = true; renderLedger(); }
+          ledgerPartial = true;
+          attachInlineResume(sh, em);
+          renderLedger();
           sessSave();
           syncPageFx(false, "idle", "任务未完成", { error: true });
           agentState("idle", "未完成");
@@ -1189,20 +1362,37 @@
         let idx; while ((idx = buf.indexOf("\n\n")) >= 0) { const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2); parseSse(chunk, handle); }
       }
       if (buf.trim()) parseSse(buf, handle);
-      if (sh.bub.style.display === "none") { sh.bub.style.display = ""; sh.bub.innerHTML = '<span style="color:var(--text-tertiary)">（没有收到回答）</span>'; }
-      Object.keys(sh.items).forEach((k) => { const row = sh.items[k]; if (row && (!row.dataset.status || row.dataset.status === "running")) proc(sh, k, row.querySelector(".lbl").textContent || "", "ok"); });
+      if (!gotFinalAnswer && !gotDone && !gotError && !gotHandoff) {
+        // v0.30.0 核心修复：SSE 连接被干净关闭（FIN / 代理超时）但未收到 answer/done 时，明确标记部分完成并提供断点续跑
+        ledgerPartial = true;
+        const note = "与服务端的实时流提前结束（未收到最终回答，可能网络波动或服务刚重启）。";
+        if (sh.bub.style.display === "none" || !sh.bub.textContent.trim()) {
+          sh.bub.style.display = "";
+          sh.bub.innerHTML = '<span style="color:var(--text-tertiary)">（未收到最终回答，上方已执行步骤与已采集结果均已保留）</span>';
+        } else {
+          sh.bub.insertAdjacentHTML("beforeend", '<div style="margin-top:6px;font-size:12px;color:#d97706">⚠ ' + note + '</div>');
+        }
+        attachInlineResume(sh, note);
+      }
+      if (sh.bub.style.display === "none" && (gotDone || gotHandoff)) { sh.bub.style.display = ""; sh.bub.innerHTML = '<span style="color:var(--text-tertiary)">（本轮已挂起等待人工操作，完成后点上方按钮继续）</span>'; }
+      Object.keys(sh.items).forEach((k) => { const row = sh.items[k]; if (row && (!row.dataset.status || row.dataset.status === "running")) proc(sh, k, row.querySelector(".lbl").textContent || "", gotHandoff ? "needs_human" : "ok"); });
     } catch (e) {
       if (e.name !== "AbortError") {
         const rawErr = (e && e.message) || String(e);
         const friendly = /network error|failed to fetch|load failed/i.test(rawErr)
-          ? "与服务端连接中断（可能是看板刚更新重启或网络波动），请重试或点「断点续跑」继续"
+          ? "与服务端连接中断（可能是看板刚更新重启或网络波动），已保留已执行进度，请点击下方「断点续跑」继续"
           : rawErr;
+        ledgerPartial = true;
         addMsg("err", friendly);
+        attachInlineResume(sh, friendly);
         syncPageFx(false, "idle", "任务未完成", { error: true });
         agentState("idle", "未完成");
       }
     } finally {
       busy = false; curCtrl = null; hideAiTabChip(); if (_fxSessionOn) syncPageFx(false, "idle", "任务完成"); if (pendingConfirm || ghostShown) { pendingConfirm = null; ghost("hide", null, { dismiss: true }); } updateSend(); input.focus();
+      // busy 变为 false 后必须重算 ledgerResume.hidden，否则 handoff/error 期间调用 renderLedger 时 busy 仍为 true
+      renderLedger();
+      sessSave();
     }
   }
   function parseSse(chunk, handle) {
@@ -1231,7 +1421,7 @@
       modelEl.textContent = (j.model || "") + (j.version ? " · " + j.version : "");
       modelEl.title = "扩展 v" + chrome.runtime.getManifest().version + " · 服务端 " + (j.version || "未知") + " · 模型 " + (j.model || "未知");
     } catch (e) { dot.className = "dot err"; dot.title = "看板未连接：" + (e.message || e); modelEl.textContent = "未连接"; }
-    try { lastCtx = await pageContext(); ctxV.textContent = (lastCtx.title || lastCtx.url || "—") + (lastCtx.item_id ? " · 商品 " + lastCtx.item_id : ""); ctxV.title = lastCtx.url || ""; } catch (_) {}
+    try { lastCtx = await pageContext(); ctxV.textContent = (lastCtx.title || lastCtx.url || "—") + (lastCtx.item_id ? " · ID " + lastCtx.item_id : ""); ctxV.title = lastCtx.url || ""; } catch (_) {}
   }
   $("#model-pill").addEventListener("click", () => refreshStatus());
   async function refreshCfg() { await loadCfg(); await refreshStatus(); }
@@ -1246,7 +1436,7 @@
   }
   async function renderTracePanel() {
     if (!tracePanel) {
-      tracePanel = el('<div class="trace-panel" id="trace-panel" role="dialog" aria-label="最近轨迹"><div class="tp-head"><b>最近轨迹</b><label><input type="checkbox" id="tp-fail"> 仅失败</label><span class="tp-acts"><button class="tp-btn" id="tp-hub" title="打开全员问题与共享流程总控看板">团队看板 ↗</button><button class="tp-btn" id="tp-refresh">刷新</button><button class="tp-btn" id="tp-export">导出</button><button class="tp-btn" id="tp-close">关闭</button></span></div><ol class="tp-list" id="tp-list"></ol><div class="tp-empty" id="tp-empty">暂无轨迹记录</div></div>');
+      tracePanel = el('<div class="trace-panel" id="trace-panel" role="dialog" aria-label="最近轨迹"><div class="tp-head"><b>最近轨迹</b><label><input type="checkbox" id="tp-fail"> 仅失败</label><span class="tp-acts"><button class="tp-btn" id="tp-hub" title="打开进化总控台（技能库 / 哨兵 / 问题池）">进化总控台 ↗</button><button class="tp-btn" id="tp-refresh">刷新</button><button class="tp-btn" id="tp-export">导出</button><button class="tp-btn" id="tp-close">关闭</button></span></div><ol class="tp-list" id="tp-list"></ol><div class="tp-empty" id="tp-empty">暂无轨迹记录</div></div>');
       document.body.appendChild(tracePanel);
       tracePanel.querySelector("#tp-hub").addEventListener("click", () => { try { chrome.tabs.create({ url: api("/api/ext/hub") }); } catch (_) { window.open(api("/api/ext/hub"), "_blank"); } });
       tracePanel.querySelector("#tp-close").addEventListener("click", () => tracePanel.classList.remove("on"));
@@ -1256,7 +1446,7 @@
         try {
           const rows = await loadTraceRows(tracePanel.querySelector("#tp-fail").checked);
           const blob = new Blob([JSON.stringify(rows, null, 2)], { type: "application/json" });
-          const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "ops-trace-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".json"; a.click();
+          const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "browserpilot-trace-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".json"; a.click();
         } catch (e) { alert("导出失败：" + (e.message || e)); }
       });
     }
@@ -1302,7 +1492,7 @@
   const upd = $("#upd"), updT = $("#upd-t"), updS = $("#upd-s"), updApply = $("#upd-apply"), updDir = $("#upd-dir"), updClose = $("#upd-close");
   let updBusy = false, updDismissed = null;
   function idbOpenUpd() {
-    return new Promise((res, rej) => { const q = indexedDB.open("yh-ops-updater", 1);
+    return new Promise((res, rej) => { const q = indexedDB.open("browserpilot-updater", 1);
       q.onupgradeneeded = () => q.result.createObjectStore("kv");
       q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
   }
@@ -1349,7 +1539,7 @@
   updDir.addEventListener("click", () => pickDir());
   updClose.addEventListener("click", async () => { const r = await chrome.runtime.sendMessage({ type: "updateStatus" }).catch(() => null); if (r && r.state && r.state.latest) updDismissed = r.state.latest.version; updHide(); });
 
-  setInterval(async () => { try { await chrome.runtime.sendMessage({ type: "ping" }); } catch (_) {} try { const c = await pageContext(); const t = (c.title || c.url || "—") + (c.item_id ? " · 商品 " + c.item_id : ""); if (t !== ctxV.textContent) { lastCtx = c; ctxV.textContent = t; ctxV.title = c.url || ""; } } catch (_) {} }, 15000);
+  setInterval(async () => { try { await chrome.runtime.sendMessage({ type: "ping" }); } catch (_) {} try { const c = await pageContext(); const t = (c.title || c.url || "—") + (c.item_id ? " · ID " + c.item_id : ""); if (t !== ctxV.textContent) { lastCtx = c; ctxV.textContent = t; ctxV.title = c.url || ""; } } catch (_) {} }, 15000);
   setInterval(refreshStatus, 60000);
   updRefresh(); setTimeout(() => chrome.runtime.sendMessage({ type: "updateCheck" }).catch(() => null), 2500);
 
@@ -1483,6 +1673,7 @@
         <div class="flow-vars" hidden></div>
         <div class="flow-acts">
           <button type="button" class="acct-btn-pri flow-run" style="height:26px;padding:0 11px;font-size:11.5px">运行</button>
+          <button type="button" class="tp-btn flow-skill-run" style="color:var(--accent,#0a84ff);border-color:var(--accent,#0a84ff)">0 Token 直跑</button>
           <button type="button" class="tp-btn flow-edit">编辑</button>
           <button type="button" class="tp-btn flow-del">删除</button>
         </div>
@@ -1527,6 +1718,16 @@
         const first = varsBox.querySelector("input");
         if (first) first.focus();
       });
+      const skRunBtn = li.querySelector(".flow-skill-run");
+      if (skRunBtn) {
+        if (!f.skill_id) skRunBtn.style.display = "none";
+        skRunBtn.title = "跳过模型规划，按技能库确定性步骤直接回放（遇 DOM 改版自动局部自愈）";
+        skRunBtn.addEventListener("click", () => {
+          if (busy) return;
+          flowPanel.classList.remove("on");
+          send(f.prompt || ("执行技能 " + (f.title || "")), { skill_id: f.skill_id });
+        });
+      }
       li.querySelector(".flow-edit").addEventListener("click", () => openFlowEditorWithDraft(f));
       li.querySelector(".flow-del").addEventListener("click", async () => {
         const cur = await flowList();
@@ -1589,8 +1790,23 @@
           steps: flowDraftSteps.slice(0, 80),
           updatedAt: Date.now()
         };
+        // v0.30.0: 同时编译为服务端 Trace-to-Skill 技能（支持 0 Token 回放与局部自愈）
+        if (flowDraftSteps && flowDraftSteps.length) {
+          try {
+            msgEl.textContent = "正在编译确定性技能…"; msgEl.className = "acct-msg";
+            const payload = (flowDraftSteps[0] && (flowDraftSteps[0].tool || String(flowDraftSteps[0].op || "").indexOf("browser_") === 0))
+              ? { action: "from_steps", title: rec.title, host: rec.host, steps: flowDraftSteps, conversation_id: convId, keywords: [rec.title.slice(0, 12)] }
+              : { action: "from_record", title: rec.title, host: rec.host, start_url: (flowDraftSteps[0] && flowDraftSteps[0].url) || "", steps: flowDraftSteps };
+            const rr = await fetch(api("/api/ext/skills"), { method: "POST", headers: hdr({ "Content-Type": "application/json" }), body: JSON.stringify(payload) });
+            const jj = await rr.json();
+            if (jj && jj.ok && jj.skill) { rec.skill_id = jj.skill.id; msgEl.textContent = "已编译为确定性技能（可 0 Token 直跑）"; }
+            else { msgEl.textContent = "已保存卡片（技能编译跳过：" + ((jj && jj.error) || "") + "）"; }
+          } catch (_) { msgEl.textContent = "已保存卡片（技能服务离线）"; }
+        }
         const next = [rec, ...cur.filter((x) => x.id !== rec.id)];
         await flowSaveAll(next);
+        setTimeout(() => { resetFlowEditor(); loadFlowListUI(); }, 700);
+        return;
         resetFlowEditor();
         await loadFlowListUI();
       });

@@ -22,7 +22,7 @@ os.environ.setdefault("AGENT_PROFILE", "open")
 
 import ext_api  # noqa: E402
 
-AUTH_TOKEN = ""
+AUTH_TOKEN = os.environ.get("BP_TOKEN", "") or ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -34,7 +34,10 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("[BrowserPilot] " + (fmt % args) + "\n")
 
     def _cors(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = str(self.headers.get("Origin") or "").strip()
+        if origin and ext_api.origin_allowed(self):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
@@ -45,7 +48,16 @@ class Handler(BaseHTTPRequestHandler):
         if not AUTH_TOKEN:
             return True
         auth = str(self.headers.get("Authorization") or "")
-        return auth == ("Bearer " + AUTH_TOKEN)
+        if auth == ("Bearer " + AUTH_TOKEN):
+            return True
+        try:
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            tok = (q.get("token") or [""])[0]
+            if tok and tok == AUTH_TOKEN:
+                return True
+        except Exception:
+            pass
+        return False
 
     def _json(self, data, code=200):
         body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
@@ -58,12 +70,16 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def do_OPTIONS(self):
+        if not ext_api.origin_allowed(self):
+            return self._json({"ok": False, "error": "origin_not_allowed"}, code=403)
         self.send_response(204)
         self._cors()
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_GET(self):
+        if not ext_api.origin_allowed(self):
+            return self._json({"ok": False, "error": "origin_not_allowed"}, code=403)
         if not self._auth_ok():
             return self._json({"ok": False, "error": "unauthorized"}, code=401)
         parsed = urllib.parse.urlsplit(self.path)
@@ -77,6 +93,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": False, "error": "not found"}, code=404)
 
     def do_POST(self):
+        if not ext_api.origin_allowed(self):
+            return self._json({"ok": False, "error": "origin_not_allowed"}, code=403)
         if not self._auth_ok():
             return self._json({"ok": False, "error": "unauthorized"}, code=401)
         parsed = urllib.parse.urlsplit(self.path)
@@ -97,7 +115,7 @@ def main():
     global AUTH_TOKEN
     ap = argparse.ArgumentParser(description="BrowserPilot standalone backend server")
     ap.add_argument("--host", default=os.environ.get("BP_HOST", "127.0.0.1"))
-    ap.add_argument("--port", type=int, default=int(os.environ.get("BP_PORT", "8765")))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("BP_PORT", "18765")))
     ap.add_argument("--profile", default=os.environ.get("AGENT_PROFILE", "open"))
     ap.add_argument("--ai-url", default=os.environ.get("OPENAI_BASE_URL") or os.environ.get("AI_URL") or "")
     ap.add_argument("--api-key", default=os.environ.get("OPENAI_API_KEY") or "")

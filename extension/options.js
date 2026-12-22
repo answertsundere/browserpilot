@@ -1,9 +1,9 @@
 "use strict";
 (() => {
   const $ = (s) => document.querySelector(s);
-  const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:8765", enableFleet: false };
-  const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "BrowserPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:8765" };
-  const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:8765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "" };
+  const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false };
+  const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "BrowserPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:18765" };
+  const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "" };
   const THEME = window.__agentTheme;
 
   document.title = (PROFILE.brandFull || PROFILE.brandName || "BrowserPilot") + " · 设置";
@@ -58,6 +58,58 @@
     syncSafetyUI(s.safetyMode || "auto");
     if ($("#readonly-domains")) $("#readonly-domains").value = s.readonlyDomains || "";
   });
+
+  // ---- v0.30.0 AI 模型与技能配置（直接读写本地后端 CFG，无需重启 standalone.py）
+  async function dashJson(path, method, bodyObj) {
+    const r = await chrome.runtime.sendMessage({ type: "dash", path, method: method || "GET", body: bodyObj ? JSON.stringify(bodyObj) : undefined });
+    if (r && r.data) return r.data;
+    return { ok: false, error: (r && (r.error || r.text)) || "请求失败" };
+  }
+  async function loadAiCfg() {
+    if (!$("#ai-model")) return;
+    const cfg = await dashJson("/api/ext/config");
+    if (!cfg || !cfg.ok) { $("#ai-msg").textContent = "未能连接后端（请先在上方保存并测试连接）"; $("#ai-msg").className = "msg err"; return; }
+    $("#ai-protocol").value = cfg.ai_protocol === "ollama" ? "ollama" : "openai";
+    $("#ai-url").value = cfg.ai_url || "";
+    $("#ai-model").value = cfg.model || "";
+    $("#ai-key").value = "";
+    $("#ai-key").placeholder = cfg.has_api_key ? "已设置 API Key（留空表示不修改）" : "sk-...（本地 Ollama 可留空）";
+    if ($("#ai-model-fast")) $("#ai-model-fast").value = cfg.model_fast || "";
+    if ($("#ai-model-heal")) $("#ai-model-heal").value = cfg.model_heal || "";
+    if ($("#ai-skills-enabled")) $("#ai-skills-enabled").checked = cfg.skills_enabled !== false;
+    if ($("#ai-skill-heal")) $("#ai-skill-heal").checked = cfg.skill_auto_heal !== false;
+    if ($("#ai-auto-login")) $("#ai-auto-login").checked = cfg.allow_login_auto !== false;
+  }
+  if ($("#ai-save")) {
+    loadAiCfg();
+    $("#ai-save").addEventListener("click", async () => {
+      $("#ai-msg").textContent = "保存中…"; $("#ai-msg").className = "msg";
+      const body = {
+        ai_url: $("#ai-url").value.trim(), ai_protocol: $("#ai-protocol").value, model: $("#ai-model").value.trim(),
+        model_fast: ($("#ai-model-fast") || {}).value || "", model_heal: ($("#ai-model-heal") || {}).value || "",
+        skills_enabled: !!($("#ai-skills-enabled") || {}).checked, skill_auto_heal: !!($("#ai-skill-heal") || {}).checked,
+        allow_login_auto: !!($("#ai-auto-login") || {}).checked, persist: true, persist_key: !!($("#ai-persist-key") || {}).checked
+      };
+      if ($("#ai-key").value.trim()) body.ai_api_key = $("#ai-key").value.trim();
+      const r = await dashJson("/api/ext/config", "POST", body);
+      if (r && r.ok) { $("#ai-msg").textContent = "已保存并生效 · 模型 " + r.model + "（API Key " + (r.has_api_key ? "已设置" : "未设置") + "）"; $("#ai-msg").className = "msg ok"; loadAiCfg(); }
+      else { $("#ai-msg").textContent = "保存失败：" + ((r && r.error) || "未知错误"); $("#ai-msg").className = "msg err"; }
+    });
+    $("#ai-probe").addEventListener("click", async () => {
+      $("#ai-msg").textContent = "正在探测模型列表…"; $("#ai-msg").className = "msg";
+      const r = await dashJson("/api/ext/status?probe=now");
+      if (r && r.ai && r.ai.ok) {
+        const ms = r.ai.models || [];
+        $("#ai-msg").textContent = "AI 在线（" + (r.ai.ms || 0) + "ms）· 可用模型 " + (ms.length || "未知") + " 个" + (ms.length ? "：" + ms.slice(0, 4).join(", ") : "");
+        $("#ai-msg").className = "msg ok";
+        if ($("#ai-models-dl")) $("#ai-models-dl").innerHTML = ms.map((m) => '<option value="' + String(m).replace(/"/g, "&quot;") + '"></option>').join("");
+      } else {
+        $("#ai-msg").textContent = "AI 连接异常：" + ((r && r.ai && r.ai.error) || (r && r.error) || "请检查地址与 Key（保存后再探测以应用新地址）");
+        $("#ai-msg").className = "msg err";
+      }
+    });
+  }
+
   let curSafety = "auto";
   function syncSafetyUI(val) {
     curSafety = ["auto", "confirm", "readonly"].includes(val) ? val : "auto";
@@ -217,7 +269,7 @@
   $("#upd-dir").addEventListener("click", async () => {
     try {
       const h = await window.showDirectoryPicker({ id: "installDir", mode: "readwrite", startIn: "drive" });
-      const db = await new Promise((res, rej) => { const q = indexedDB.open("yh-ops-updater", 1); q.onupgradeneeded = () => q.result.createObjectStore("kv"); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+      const db = await new Promise((res, rej) => { const q = indexedDB.open("browserpilot-updater", 1); q.onupgradeneeded = () => q.result.createObjectStore("kv"); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
       await new Promise((res, rej) => { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(h, "installDir"); t.oncomplete = res; t.onerror = () => rej(t.error); });
       umsg("已记住安装目录：" + (h.name || ""), "ok");
     } catch (e) { if ((e && e.name) !== "AbortError") umsg("选择失败：" + ((e && e.message) || e), "err"); }

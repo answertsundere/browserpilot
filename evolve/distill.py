@@ -13,7 +13,7 @@
 产物（--out-dir，默认 <项目根>/evolve）：
   insights-<day>.md / insights-<first>..<last>.md   给人看的日报：轮次/步骤/失败/按工具/按站/top 错误/建议
   patterns.json                                     给 ext_api 读：{host_tips, main_selector, proposals, generated_at, source_days, trace_dir}
-  fixtures-index.json                               fixtures/ 下失败页面夹具清单（tests/evolve_replay.py 消费）
+  fixtures-index.json                               fixtures/ 下失败页面夹具清单（配合 .step.json 回放定位）
 
 隐私：JSONL 由 ext_api 写入前已 redact（手机号/证件/卡号/邮箱/凭据）；蒸馏产物只含计数与站名，不含页面正文。
 """
@@ -168,7 +168,7 @@ def proposals(a, host_tip_map):
     for h, b in sorted(a["by_host"].items(), key=lambda kv: -kv[1].get("fail", 0)):
         if not h or b.get("fail", 0) < 2:
             continue
-        out.append("站点 %s 失败 %d/%d 步，建议在 tests/web_corpus.py 增加该站结构夹具并跑 corpus_score；本站经验已提炼 %d 条" % (h, b["fail"], b["steps"], len(host_tip_map.get(h, []))))
+        out.append("站点 %s 失败 %d/%d 步，建议将同目录 fixtures 夹具沉淀为 Trace-to-Skill 确定性技能并在本机回放验证；本站经验已提炼 %d 条" % (h, b["fail"], b["steps"], len(host_tip_map.get(h, []))))
         if len(out) >= 5:
             break
     for e, c in a["top_errors"][:3]:
@@ -236,7 +236,7 @@ def fixtures_index(trace_dir):
         host, _, tool = rest.rpartition("-")
         step_fp = fp[:-5] + ".step.json"
         step = None
-        if os.path.exists(step_fp):   # 0.16.0：同目录 .step.json 记录原失败动作，evolve_replay 据此真回放
+        if os.path.exists(step_fp):   # 0.16.0：同目录 .step.json 记录原失败动作，回放与自愈引擎据此复现原动作
             try:
                 with open(step_fp, encoding="utf-8") as fh:
                     step = json.load(fh)

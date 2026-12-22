@@ -443,7 +443,7 @@ def export_activity_csv(trace_dir: str, days: int = 7) -> bytes:
     return buf.getvalue().encode("utf-8")
 
 
-def render_hub_html(brand_name: str = "BrowserPilot", brand_subtitle: str = "全员进化总控台", default_days: int = 7) -> str:
+def render_hub_html(brand_name: str = "BrowserPilot", brand_subtitle: str = "进化总控台", default_days: int = 7) -> str:
     b_esc = html.escape(brand_name)
     s_esc = html.escape(brand_subtitle)
     d_num = max(1, min(int(default_days or 7), 30))
@@ -568,7 +568,7 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
 <div class="topbar"><div class="topbar-in">
   <div class="brand">
     <div class="logo">✦</div>
-    <div><h1>{b_esc} · {s_esc}</h1><div class="sub">全员任务动态 · 单轮回放 · 聚类卡点诊断 · 实名与 SOP 闭环</div></div>
+    <div><h1>{b_esc} · {s_esc}</h1><div class="sub">任务动态 · Trace-to-Skill 轨迹编译 · 确定性技能回放 · 局部自愈热更新</div></div>
   </div>
   <div class="actions">
     <div class="seg" id="day-seg">
@@ -586,10 +586,12 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
   <div class="kpis" id="kpis"></div>
 
   <div class="nav-tabs" role="tablist">
-    <button class="nav-tab on" data-tab="feed">全员动态 <span class="cnt" id="cnt-feed">0</span></button>
+    <button class="nav-tab on" data-tab="feed">任务动态 <span class="cnt" id="cnt-feed">0</span></button>
     <button class="nav-tab" data-tab="issues">卡点诊断 <span class="cnt warn" id="cnt-issues">0</span></button>
     <button class="nav-tab" data-tab="members">成员与版本 <span class="cnt" id="cnt-members">0</span></button>
-    <button class="nav-tab" data-tab="sops">团队 SOP 库 <span class="cnt" id="cnt-sops">0</span></button>
+    <button class="nav-tab" data-tab="sops">共享流程库 <span class="cnt" id="cnt-sops">0</span></button>
+    <button class="nav-tab" data-tab="skills" style="font-weight:600">⚡ 确定性技能库 <span class="cnt" id="cnt-skills">0</span></button>
+    <button class="nav-tab" data-tab="sentinel" style="font-weight:600">📡 事件哨兵 <span class="cnt" id="cnt-sentinel">0</span></button>
   </div>
 
   <section id="pane-feed">
@@ -611,7 +613,7 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
   <section id="pane-issues" hidden>
     <div class="filters" style="justify-content:space-between">
       <div class="seg" id="iss-mode"><button data-im="cluster" class="on">按问题聚类</button><button data-im="open">原始未解决</button><button data-im="all">全部工单</button></div>
-      <span class="sub">写入一条避坑经验后，同站点全员对话立即自动生效</span>
+      <span class="sub">写入一条避坑经验后，同站点后续对话自动生效</span>
     </div>
     <div id="issues-list"></div>
   </section>
@@ -624,6 +626,49 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
   <section id="pane-sops" hidden>
     <div class="grid2" id="sops-list"></div>
   </section>
+
+  <section id="pane-skills" hidden>
+    <div class="filters" style="justify-content:space-between;flex-wrap:wrap;gap:10px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex:1">
+        <input class="inp" id="sk-search" placeholder="搜索技能名称 / 域名 / 关键词…" style="min-width:230px">
+        <button class="btn sm" id="sk-refresh">刷新技能库</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <span class="sub">指定任意浏览器 client_id 远程试运行：</span>
+        <input class="inp" id="sk-cid" placeholder="client_id（在「成员与版本」查看）" style="min-width:190px;height:32px;font-size:12px">
+      </div>
+    </div>
+    <div class="qa-box" style="margin-bottom:14px;font-size:12.5px;line-height:1.65">
+      <b>Trace-to-Skill 2.0 工作流：</b>
+      ① 完成一次任务 → 在「任务动态」点开该任务回放抽屉，点击「⚡ 编译为确定性技能」；
+      ② 系统自动剔除误点/失败探索步、提炼可复用变量槽位（<code>{{{{slot}}}}</code>）与多候选定位选择器；
+      ③ 下次相同指令直接走 <b>0 Token 确定性回放</b>（聊天里也可直接输入 <code>/skill 技能名 参数</code>）；
+      ④ 网站改版导致某步失败时，自动在失败步局部唤醒 AI 视觉/语义自愈，新选择器<strong>热更新写回本技能</strong>，下次直接秒过。
+    </div>
+    <div class="grid2" id="skills-list"></div>
+  </section><section id="pane-sentinel" hidden>
+  <div class="toolbar" style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <b style="font-size:14px">📡 事件哨兵（7×24 后台静默值守）</b>
+    <span class="muted" style="font-size:12px">在非激活后台标签页定时巡检页面或指定 CSS 选择器文本变化，触发告警并可自动执行预案；不抢前台焦点，0 配置时零开销。</span>
+  </div>
+  <details style="margin-bottom:14px;border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--card)">
+    <summary style="cursor:pointer;font-weight:600;font-size:13px">＋ 新建哨兵规则</summary>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:12px">
+      <label style="font-size:12px">规则名称<input id="sn-title" class="inp" placeholder="如：竞品价格异动 / 新工单出现" style="width:100%;margin-top:4px"></label>
+      <label style="font-size:12px">指定浏览器 client_id<input id="sn-cid" class="inp" placeholder="ext-xxxxxxxx（下拉成员）" style="width:100%;margin-top:4px"></label>
+      <label style="font-size:12px">巡检页面 URL<input id="sn-url" class="inp" placeholder="https://example.com/item/1" style="width:100%;margin-top:4px"></label>
+      <label style="font-size:12px">CSS 选择器（选填，精确监控某模块）<input id="sn-sel" class="inp" placeholder=".price, #order-count" style="width:100%;margin-top:4px"></label>
+      <label style="font-size:12px">触发条件<select id="sn-cond" class="inp" style="width:100%;margin-top:4px"><option value="change">内容发生变化</option><option value="contains">出现关键词（上升沿）</option><option value="not_contains">关键词消失（上升沿）</option><option value="regex">正则匹配（上升沿）</option></select></label>
+      <label style="font-size:12px">关键词 / 正则<input id="sn-kw" class="inp" placeholder="condition 非 change 时必填" style="width:100%;margin-top:4px"></label>
+      <label style="font-size:12px">巡检间隔（秒，最小 30）<input id="sn-int" type="number" class="inp" value="1800" min="30" style="width:100%;margin-top:4px"></label>
+    </div>
+    <div style="margin-top:10px;font-size:12px"><label><input type="checkbox" id="sn-autorun"> 触发后自动让浏览器执行预案（默认仅告警）</label><input id="sn-prompt" class="inp" placeholder="预案指令或 /skill 技能ID …" style="margin-left:8px;width:45%"></div>
+    <div style="margin-top:10px;display:flex;gap:8px"><button class="btn pri sm" id="sn-create">创建并启动哨兵</button><span class="muted" style="font-size:12px" id="sn-msg"></span></div>
+  </details>
+  <div class="grid2" id="sentinel-list"></div>
+  <h3 style="font-size:14px;margin:18px 0 8px">最近告警</h3>
+  <div id="sentinel-alerts"></div>
+</section>
 </div>
 
 <div class="mask" id="dr-mask"></div>
@@ -654,7 +699,8 @@ async function jpost(u,b){{const r=await fetch(u,{{method:'POST',headers:{{'Cont
 function switchTab(t){{
   S.tab=t;
   document.querySelectorAll('.nav-tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
-  ['feed','issues','members','sops'].forEach(k=>{{$('#pane-'+k).hidden=(k!==t);}});
+  ['feed','issues','members','sops','skills','sentinel'].forEach(k=>{{$('#pane-'+k).hidden=(k!==t);}});
+  if(t==='skills')loadSkills().catch(e=>toast('加载技能失败：'+e.message));
 }}
 
 function renderKpis(){{
@@ -722,7 +768,7 @@ function renderIssues(){{
         +'<div class="sub" style="margin:6px 0">典型问题：'+esc(c.sample_q||'—')+'</div>'
         +(c.sample_err?'<div class="sub" style="color:var(--err);margin-bottom:6px">'+esc(c.sample_err)+'</div>':'')
         +(shots?'<div class="shots">'+shots+'</div>':'')
-        +'<div style="display:flex;gap:6px;margin-top:12px"><input class="inp" style="flex:1;height:30px;font-size:12px" id="ctip_'+i+'" placeholder="写一条给 AI 的避坑经验，全员生效"><button class="btn pri sm" data-cresolve="'+i+'">批量关闭</button></div>'
+        +'<div style="display:flex;gap:6px;margin-top:12px"><input class="inp" style="flex:1;height:30px;font-size:12px" id="ctip_'+i+'" placeholder="写一条给 AI 的避坑经验，自动生效"><button class="btn pri sm" data-cresolve="'+i+'">批量关闭</button></div>'
       +'</div>';
     }}).join('')+'</div>';
   }}else{{
@@ -781,6 +827,81 @@ function renderSops(){{
   }}).join('');
 }}
 
+
+function pct(n){{return Math.round(Number(n||0)*100);}}
+function renderSkills(){{
+  const kw=(($('#sk-search')||{{}}).value||'').trim().toLowerCase();
+  const list=(S.skills||[]).filter(s=>!kw||((s.title||'')+' '+(s.host||'')+' '+(s.keywords||[]).join(' ')).toLowerCase().includes(kw));
+  const box=$('#skills-list');if(!box)return;
+  if(!list.length){{box.innerHTML='<div class="empty" style="grid-column:1/-1">还没有编译出确定性技能。<br>到「任务动态」点开任意已完成的任务回放，点击「⚡ 编译为确定性技能」即可生成；或在侧栏输入指令跑通后自动沉淀。</div>';return;}}
+  box.innerHTML=list.map(s=>{{
+    const sr=s.stats&&s.stats.runs?Math.round(100*(s.stats.ok||0)/s.stats.runs):null;
+    const stBadge=s.enabled===false?'<span class="schip" style="color:var(--err)">已停用</span>':'<span class="schip" style="color:var(--ok)">已启用</span>';
+    const slots=(s.slots||[]).length?'<div style="margin:6px 0">'+s.slots.map(x=>'<span class="schip" style="margin-right:4px">'+esc(typeof x==='string'?x:(x.name||x.key||''))+'</span>').join('')+'</div>':'';
+    return '<div class="qa-box" style="margin:0;background:var(--surface);border:1px solid var(--line-s)">'
+      +'<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">'
+      +'<div style="font-weight:600;font-size:14px;word-break:break-word">'+esc(s.title||s.id)+'</div>'+stBadge+'</div>'
+      +'<div class="sub" style="margin:4px 0 6px;font-size:11.5px">'+esc(s.host||'通用')+' · '+((s.steps||[]).length)+' 步确定性脚本 · 调用 '+(s.stats?s.stats.runs||0:0)+' 次'
+      +(sr!==null?' · 成功率 <b>'+sr+'%</b>':'')+' · 平均耗时 '+(s.stats&&s.stats.avg_ms?Math.round(s.stats.avg_ms)+'ms':'—')+'</div>'
+      +slots
+      +(s.sample_query?'<div class="sub" style="font-size:12px;margin-bottom:8px;word-break:break-all">触发示例：'+esc(s.sample_query)+'</div>':'')
+      +'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
+      +'<button class="btn pri sm" data-sk-act="view" data-sk-id="'+esc(s.id)+'">查看/编辑步骤</button>'
+      +'<button class="btn sm" data-sk-act="run" data-sk-id="'+esc(s.id)+'">远程试运行</button>'
+      +'<button class="btn sm" data-sk-act="toggle" data-sk-id="'+esc(s.id)+'">'+(s.enabled===false?'启用':'停用')+'</button>'
+      +'<button class="btn sm" data-sk-act="del" data-sk-id="'+esc(s.id)+'" style="color:var(--err)">删除</button>'
+      +'</div></div>';
+  }}).join('');
+}}
+
+async function loadSkills(){{
+  const r=await jget('/api/ext/skills');
+  S.skills=r.skills||[];
+  const c=$('#cnt-skills');if(c)c.textContent=S.skills.length;
+  renderSkills();
+}}
+
+function openSkillEditor(sk){{
+  if(!window._edSkill||window._edSkill.id!==sk.id){{window._edSkill=JSON.parse(JSON.stringify(sk));}}
+  $('#dr-title').textContent='⚡ '+(sk.title||sk.id);
+  const edSteps=window._edSkill.steps||[];
+  $('#dr-sub').textContent='ID: '+sk.id+' · '+(sk.host||'通用')+' · '+edSteps.length+' 步';
+  const opNames={{open:'打开页面',click:'点击元素',type:'输入文本',key:'按键',scroll:'滚动页面',wait:'智能等待',extract:'提取页面数据',hover:'悬停',snapshot:'读取快照'}};
+  const rows=edSteps.map((s,i)=>{{
+    const op=s.op||s.tool||'step';
+    let detail='';
+    if(op==='open')detail=esc(s.url||'');
+    else if(op==='type')detail=(s.needs_password?'🔒 密码输入（执行时安全处理，不落明文）':'输入: '+esc(s.text||''))+(s.locate_text?' · 定位文本: '+esc(s.locate_text):'')+(s.submit?' · 回车提交':'');
+    else if(op==='key')detail='按键: '+esc(s.key||'');
+    else if(op==='wait')detail='等待 '+esc(String(s.ms||1500))+'ms'+(s.text?' 文本「'+esc(s.text)+'」':'')+(s.selector?' 选择器 '+esc(s.selector):'')+(s.network_idle?'（网络空闲智能等待）':'');
+    else if(op==='scroll')detail='方向 '+esc(s.direction||'down')+' · '+esc(String(s.px||700))+'px';
+    else detail=esc(s.text||s.locate_text||s.near||'');
+    const sel=s.selector||(s.args&&s.args.selector)||'';
+    return '<div class="qa-box" style="margin-bottom:8px;padding:10px 12px">'
+      +'<div class="sub" style="font-size:11px">Step #'+(i+1)+' · '+(opNames[op]||esc(op))+'</div>'
+      +(detail?'<div style="font-size:12.5px;word-break:break-all;margin:3px 0">'+detail+'</div>':'')
+      +(sel?'<div class="sub" style="font-size:11px;color:var(--acc);word-break:break-all">选择器: '+esc(sel)+'</div>':'')
+      +'<div style="display:flex;gap:6px;margin-top:5px">'
+      +'<button class="btn sm" data-stp-del="'+i+'">移除本步</button>'
+      +'</div></div>';
+  }}).join('');
+  $('#dr-body').innerHTML='<div class="qa-box"><label class="qa-lbl">技能名称</label><input class="inp" id="sk-ed-title" style="width:100%" value="'+esc(sk.title||'')+'">'
+    +'<label class="qa-lbl" style="margin-top:8px;display:block">触发指令模板（用户说这句话时自动匹配执行）</label><input class="inp" id="sk-ed-q" style="width:100%" value="'+esc(sk.sample_query||sk.title||'')+'">'
+    +'<label style="display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12.5px;cursor:pointer"><input type="checkbox" id="sk-ed-auto"'+(sk.auto_heal!==false?' checked':'')+'> 失败步骤自动局部 AI 自愈并热更新选择器</label></div>'
+    +'<div class="qa-lbl">确定性步骤链（'+edSteps.length+' 步）</div>'+rows
+    +'<div class="qa-lbl" style="margin-top:10px">最近自愈与执行记录</div><pre style="max-height:180px;overflow:auto;background:var(--sub);padding:10px;border-radius:9px;font-size:11px">'+esc(JSON.stringify(sk.history||sk.stats||{{}},null,2).slice(0,3000))+'</pre>';
+  $('#dr-foot').innerHTML='<div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap">'
+    +'<button class="btn pri sm" id="sk-save-btn">保存修改</button>'
+    +'<span class="sub" style="font-size:11.5px">保存前请先点击要保留步骤上方的选择器与文本确认无误；修改立即对所有浏览器生效</span></div>';
+  $('#dr-mask').classList.add('on');$('#drawer').classList.add('on');
+  $('#sk-save-btn').onclick=async()=>{{
+    const keepTitle=$('#sk-ed-title').value.trim(), keepQ=$('#sk-ed-q').value.trim(), keepAuto=$('#sk-ed-auto').checked;
+    const r=await jpost('/api/ext/skills',{{action:'update',id:sk.id,patch:{{title:keepTitle,sample_query:keepQ,auto_heal:keepAuto,steps:window._edSkill.steps||[]}}}});
+    if(r.ok){{toast('技能已保存并立即生效');window._edSkill=null;closeDrawer();loadSkills();}}else toast('保存失败：'+(r.error||''));
+  }};
+}}
+function openRows(s){{return s||'';}}
+
 function openDrawer(it){{
   S.curItem=it;
   const maxMs=Math.max(100,...(it.steps||[]).map(s=>s.ms||0));
@@ -799,8 +920,8 @@ function openDrawer(it){{
   $('#dr-body').innerHTML='<div class="qa-box"><div class="qa-lbl">提问</div><div style="font-weight:500">'+esc(it.q||'—')+'</div></div>'
     +(it.answer_head?'<div class="qa-box"><div class="qa-lbl">回答摘要</div><div style="font-size:13px;color:var(--fg2);white-space:pre-wrap">'+esc(it.answer_head)+'</div></div>':'')
     +'<div class="qa-lbl" style="margin:12px 0 8px">执行时间轴（'+(it.steps||[]).length+' 步）</div><div class="timeline">'+tl+'</div>';
-  $('#dr-foot').innerHTML='<div style="display:flex;gap:6px"><input class="inp" style="flex:1;height:32px;font-size:12.5px" id="dr-tip" placeholder="写入一条该站避坑经验（可选，直接全员生效）"><button class="btn sm" style="height:32px" id="dr-tip-btn">写入经验</button></div>'
-    +'<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn pri sm" id="dr-sop-btn">✨ 沉淀为团队 SOP</button></div>';
+  $('#dr-foot').innerHTML='<div style="display:flex;gap:6px"><input class="inp" style="flex:1;height:32px;font-size:12.5px" id="dr-tip" placeholder="写入一条该站避坑经验（可选，自动生效）"><button class="btn sm" style="height:32px" id="dr-tip-btn">写入经验</button></div>'
+    +'<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="btn pri sm" id="dr-sop-btn">✨ 沉淀为共享流程</button><button class="btn sm" id="dr-skill-btn" style="background:var(--ok-s);color:var(--ok);border-color:transparent;font-weight:600">⚡ 编译为确定性技能</button></div>';
   $('#dr-mask').classList.add('on');$('#drawer').classList.add('on');
 }}
 function closeDrawer(){{$('#dr-mask').classList.remove('on');$('#drawer').classList.remove('on');}}
@@ -814,6 +935,7 @@ async function loadAll(){{
     jget('/api/ext/evolve/sops')
   ]);
   S.summary=sum;S.act=act;S.issues=iss.issues||[];S.sops=sops.sops||[];
+  jget('/api/ext/skills').then(d=>{{S.skills=d.skills||[];const c=$('#cnt-skills');if(c)c.textContent=S.skills.length;if(S.tab==='skills')renderSkills();}}).catch(()=>{{}});
   syncFacets();renderKpis();renderPulse();renderFeed();renderIssues();renderMembers();renderSops();
 }}
 
@@ -846,6 +968,32 @@ document.addEventListener('click',async e=>{{
     await jpost('/api/ext/evolve/sops',{{action:sopBtn.dataset.sopOp,id:sopBtn.dataset.id}});
     toast('SOP 已更新');loadAll();return;
   }}
+  if(t.id==='dr-skill-btn'&&S.curItem){{
+    const it=S.curItem;
+    toast('正在分析轨迹并编译确定性脚本…');
+    const r=await jpost('/api/ext/skills',{{action:'compile_disk',conv:it.conv||'',day:(it.ts||'').slice(0,10),title:(it.q||'未命名技能').slice(0,40),host:it.host||''}});
+    if(r.ok&&r.skill){{toast('已编译 '+((r.skill.steps||[]).length)+' 步确定性技能');closeDrawer();switchTab('skills');}}
+    else toast('编译失败：'+((r&&r.error)||'该轮缺少可编译的步骤轨迹'));
+    return;
+  }}
+  const skBtn=t.closest('[data-sk-act]');if(skBtn){{
+    const id=skBtn.dataset.skId,act=skBtn.dataset.skAct;
+    const sk=(S.skills||[]).find(x=>x.id===id);
+    if(act==='view'&&sk){{openSkillEditor(sk);return;}}
+    if(act==='toggle'){{const r=await jpost('/api/ext/skills',{{action:'toggle',id}});if(r.ok){{toast('已更新启用状态');loadSkills();}}else toast('操作失败：'+(r.error||''));return;}}
+    if(act==='del'){{if(!confirm('确定删除该确定性技能？删除后不可恢复。'))return;const r=await jpost('/api/ext/skills',{{action:'delete',id}});if(r.ok){{toast('已删除');loadSkills();}}return;}}
+    if(act==='run'){{
+      const cid=($('#sk-cid').value||'').trim();
+      if(!cid){{toast('请先在上方填写目标浏览器 client_id（在「成员与版本」标签页复制）');return;}}
+      const params=sk&&sk.slots&&sk.slots.length?prompt('该技能需要变量参数（JSON 格式，例如 {{"关键词":"保温杯"}}），留空直接按原参数运行：')||'':'';
+      let parsed={{}};if(params){{try{{parsed=JSON.parse(params);}}catch(_){{toast('参数 JSON 格式不正确');return;}}}}
+      toast('已向 '+cid+' 下发确定性技能，正在执行…');
+      const r=await jpost('/api/ext/skills',{{action:'run',id,client_id:cid,params:parsed,message:(sk&&sk.sample_query)||''}});
+      if(r&&r.ok){{toast('✓ 确定性技能执行成功（耗时 '+(r.ms!=null?Math.round(r.ms)+'ms':'完成')+(r.healed_steps?', 自愈 '+r.healed_steps+' 步':'')+'）');loadSkills();}}
+      else toast('执行未完成：'+((r&&(r.error||r.message||r.summary))||'部分步骤需 AI 接管，可在侧栏续跑')+(r&&r.failed_step!=null?'（第 '+(r.failed_step+1)+' 步）':''));
+      return;
+    }}
+  }}
   if(t.id==='dr-tip-btn'&&S.curItem){{
     const tip=($('#dr-tip').value||'').trim();if(!tip){{toast('请输入经验内容');return;}}
     const r=await jpost('/api/ext/evolve/issues/resolve',{{host:S.curItem.host||'',tip}});
@@ -855,7 +1003,7 @@ document.addEventListener('click',async e=>{{
     const it=S.curItem,title=(it.q||'共享流程').slice(0,26);
     const steps=(it.steps||[]).filter(s=>s.ok).map(s=>({{tool:s.tool,label:s.label,status:'ok'}}));
     const r=await jpost('/api/ext/evolve/sops',{{action:'create',host:it.host||'',title,q:it.q||'',author:it.display_name||'',steps}});
-    if(r.ok){{toast('已沉淀为团队共享 SOP');loadAll();}}return;
+    if(r.ok){{toast('已保存为共享流程');loadAll();}}return;
   }}
 }});
 $('#day-seg').addEventListener('click',e=>{{const b=e.target.closest('button');if(!b)return;S.days=Number(b.dataset.days);document.querySelectorAll('#day-seg button').forEach(x=>x.classList.toggle('on',x===b));loadAll();}});
@@ -866,9 +1014,61 @@ $('#f-host').addEventListener('change',()=>loadAll());
 let qt=null;$('#f-q').addEventListener('input',()=>{{clearTimeout(qt);qt=setTimeout(()=>loadAll(),220);}});
 $('#btn-live').addEventListener('click',()=>{{S.live=!S.live;$('#btn-live').classList.toggle('live-on',S.live);$('#btn-live').textContent=S.live?'● 实时':'○ 暂停';startLive();}});
 $('#btn-exp').addEventListener('click',()=>{{window.location='/api/ext/evolve/export?days='+S.days;}});
-$('#btn-distill').addEventListener('click',async()=>{{toast('正在蒸馏全员经验…');const r=await jpost('/api/ext/evolve/distill',{{days:S.days}});toast('完成：更新 '+(r.hosts||0)+' 个站点经验');loadAll();}});
+$('#btn-distill').addEventListener('click',async()=>{{toast('正在蒸馏站点经验…');const r=await jpost('/api/ext/evolve/distill',{{days:S.days}});toast('完成：更新 '+(r.hosts||0)+' 个站点经验');loadAll();}});
 $('#btn-theme').addEventListener('click',()=>{{setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');}});
 $('#dr-mask').addEventListener('click',closeDrawer);$('#dr-close').addEventListener('click',closeDrawer);
 $('#lb').addEventListener('click',()=>$('#lb').classList.remove('on'));
+$('#sk-search').addEventListener('input',()=>renderSkills());
+$('#sk-refresh').addEventListener('click',()=>loadSkills().then(()=>toast('技能库已刷新')).catch(e=>toast('刷新失败：'+e.message)));
+document.addEventListener('click',e=>{{const b=e.target.closest('[data-stp-del]');if(b&&window._edSkill){{window._edSkill.steps.splice(Number(b.dataset.stpDel),1);const keep=window._edSkill;window._edSkill.title=$('#sk-ed-title').value;window._edSkill.sample_query=$('#sk-ed-q').value;openSkillEditor(keep);}}}});
 loadAll().catch(e=>toast('加载失败：'+e.message));startLive();
+
+(function(){{
+  let senState={{rules:[],alerts:[],loaded:false}};
+  const escH=(s)=>String(s==null?'':s).replace(/[&<>"']/g,(c)=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+  async function loadSentinel(){{
+    try{{
+      const r=await fetch('/api/ext/sentinel').then(x=>x.json());
+      if(!r.ok)return;
+      senState.rules=r.rules||[];senState.alerts=r.alerts||[];senState.loaded=true;
+      const c=document.getElementById('cnt-sentinel');if(c)c.textContent=senState.rules.filter(x=>x.enabled).length;
+      const box=document.getElementById('sentinel-list');
+      if(box){{
+        box.innerHTML=senState.rules.length?senState.rules.map(x=>`<div style="border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--card)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b>${{escH(x.title)}}</b><span style="font-size:11px;padding:2px 8px;border-radius:99px;background:${{x.enabled?'#dcfce7':'#f1f5f9'}};color:${{x.enabled?'#166534':'#64748b'}}">${{x.enabled?'运行中':'已暂停'}}</span></div>
+          <div style="font-size:12px;color:var(--muted);margin:6px 0;word-break:break-all">${{escH(x.url||'当前页')}}</div>
+          <div style="font-size:12px">条件：<code>${{escH(x.condition)}}${{x.keyword?' · '+escH(x.keyword):''}}</code> · 每 ${{x.interval_sec}}s · 累计告警 ${{x.alert_count}}</div>
+          <div style="font-size:12px;color:var(--muted);margin:4px 0">最近巡检：${{escH(x.last_run_at||'未运行')}} · 状态：${{escH(x.last_status)}}</div>
+          ${{x.last_excerpt?`<div style="font-size:12px;background:var(--bg,#f8fafc);padding:6px 8px;border-radius:8px;max-height:52px;overflow:hidden">${{escH(x.last_excerpt)}}</div>`:''}}
+          <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">
+            <button class="btn sm pri" data-sn-run="${{x.id}}">立即探测</button>
+            <button class="btn sm" data-sn-toggle="${{x.id}}">${{x.enabled?'暂停':'启用'}}</button>
+            <button class="btn sm" data-sn-del="${{x.id}}" style="color:#dc2626">删除</button>
+          </div></div>`).join(''):'<div class="muted" style="font-size:13px;padding:16px">暂无哨兵规则。点击上方「新建哨兵规则」创建第一条 7×24 巡检。</div>';
+      }}
+      const ab=document.getElementById('sentinel-alerts');
+      if(ab)ab.innerHTML=senState.alerts.length?senState.alerts.map(a=>`<div style="border-left:3px solid #dc2626;padding:8px 10px;margin-bottom:6px;background:var(--card);border-radius:6px;font-size:12px"><b>${{escH(a.title)}}</b> <span class="muted">${{escH(a.ts)}}</span><div style="margin-top:4px">${{escH(a.excerpt)}}</div></div>`).join(''):'<div class="muted" style="font-size:12px">暂无告警</div>';
+    }}catch(e){{}}
+  }}
+  document.addEventListener('click',async(e)=>{{
+    const t=e.target.closest('button');if(!t)return;
+    const api=async(body)=>{{const r=await fetch('/api/ext/sentinel',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}}).then(x=>x.json());return r;}};
+    if(t.id==='sn-create'){{
+      const body={{action:'create',title:document.getElementById('sn-title').value,client_id:document.getElementById('sn-cid').value,url:document.getElementById('sn-url').value,selector:document.getElementById('sn-sel').value,condition:document.getElementById('sn-cond').value,keyword:document.getElementById('sn-kw').value,interval_sec:Number(document.getElementById('sn-int').value)||1800,auto_run:document.getElementById('sn-autorun').checked,action_prompt:document.getElementById('sn-prompt').value}};
+      const r=await api(body);
+      document.getElementById('sn-msg').textContent=r.ok?'已创建！可点击「立即探测」验证。':('失败：'+(r.error||''));
+      if(r.ok){{document.getElementById('sn-title').value='';loadSentinel();}}
+    }}
+    if(t.dataset.snRun){{
+      t.disabled=true;t.textContent='探测中…';
+      const r=await api({{action:'run_now',id:t.dataset.snRun}});
+      t.disabled=false;t.textContent='立即探测';
+      if(typeof toast==='function')toast(r.ok?(r.triggered?'触发告警！':'探测完成：'+r.status):('探测失败：'+r.error));
+      loadSentinel();
+    }}
+    if(t.dataset.snToggle){{await api({{action:'toggle',id:t.dataset.snToggle}});loadSentinel();}}
+    if(t.dataset.snDel){{await api({{action:'delete',id:t.dataset.snDel}});loadSentinel();}}
+    if(t.dataset.tab==='sentinel'){{loadSentinel();}}
+  }});
+}})();
 </script></body></html>"""

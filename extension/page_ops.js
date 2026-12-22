@@ -455,19 +455,71 @@
     const VERIFY_ATTR_RE = /baxia-dialog|baxia-punish|nc_wrapper|nc_scale|slide-verify|captcha|geetest|cf-turnstile|h-captcha|g-recaptcha|sec-verify|waf-verify/i;
     const VERIFY_TEXT_RE = /请拖动滑块|拖动滑块|滑动验证|安全验证|人机验证|扫码验证|请完成验证|访问受限|流量异常/;
     const VERIFY_IFRAME_SEL = 'iframe[src*="punish" i],iframe[src*="baxia" i],iframe[src*="captcha" i],iframe[src*="recaptcha" i],iframe[src*="hcaptcha" i],iframe[src*="turnstile" i]';
+    function _ovLiveContent(box) {
+      if (!box) return false;
+      try {
+        const selfTag = String(box.tagName || "").toUpperCase();
+        if (selfTag === "IFRAME" || selfTag === "CANVAS") {
+          if (!vis(box)) return false;
+          const r0 = box.getBoundingClientRect();
+          if (!r0 || r0.width < 36 || r0.height < 28) return false;
+          if (selfTag === "IFRAME") {
+            const src = String(box.getAttribute("src") || "");
+            if (!src || /^about:blank$|^javascript:/i.test(src)) {
+              try { if (!box.contentDocument || !box.contentDocument.body || !box.contentDocument.body.children.length) return false; } catch (_) {}
+            }
+          }
+          return true;
+        }
+        if (!vis(box)) return false;
+        const r = box.getBoundingClientRect();
+        if (!r || r.width < 20 || r.height < 20) return false;
+        const tx0 = String(box.innerText || "").replace(/\s+/g, " ").trim();
+        if (/验证成功|验证通过|已通过验证|已完成验证|verification (?:passed|complete|succeeded)|successfully verified/i.test(tx0) && !/滑块|拖动|向右|拼图|点选|click all|drag the/i.test(tx0)) return false;
+        const cs = box.querySelectorAll("iframe, canvas, input[type='text'], input[type='tel'], input[type='range'], input:not([type]), button, [role='button'], [role='slider'], [class*='nc_iconfont'], [class*='btn_slide'], [class*='slide-btn'], [class*='slider-btn'], [class*='geetest_slider'], [id*='nc_']");
+        const lim = Math.min(cs.length, 60);
+        for (let i = 0; i < lim; i++) {
+          const c = cs[i];
+          if (!vis(c)) continue;
+          const cr = c.getBoundingClientRect();
+          if (cr.width < 8 || cr.height < 8) continue;
+          if (c.tagName === "IFRAME" || c.tagName === "CANVAS") { if (_ovLiveContent(c)) return true; continue; }
+          const cls = String(c.className || "");
+          if (/baxia-dialog|baxia-punish|mask|overlay|wrapper/i.test(cls) && String(c.tagName) === "DIV" && cr.width > r.width * 0.95) continue;
+          return true;
+        }
+        // Div-drawn click puzzles / text-only challenge prompts: require challenge instruction wording AND multiple visible child blocks
+        if (tx0 && tx0.length <= 320 && /拖动|向右滑|按住滑|点选|请点击.*字|选择所有|拼[图块]|drag the|click all|select all|slide to verify/i.test(tx0)) {
+          if (/验证成功|已通过/.test(tx0)) return false;
+          const kids = box.querySelectorAll("div, span, button, li");
+          let visibleBlocks = 0;
+          for (let j = 0; j < Math.min(kids.length, 30); j++) {
+            const k = kids[j], kr = k.getBoundingClientRect();
+            if (vis(k) && kr.width >= 16 && kr.height >= 16) visibleBlocks++;
+            if (visibleBlocks >= 2) return true;
+          }
+        }
+        return false;
+      } catch (_) { return false; }
+    }
     function isVerifyOverlay(el) {
+      if (!el) return false;
       let cur = el;
       for (let i = 0; i < 4 && cur && cur.nodeType === 1 && cur !== document.body; i++, cur = cur.parentElement) {
         try {
+          if (!vis(cur)) return false;
           const idCls = String(cur.id || "") + " " + String(typeof cur.className === "string" ? cur.className : (cur.getAttribute && cur.getAttribute("class") || ""));
-          if (VERIFY_ATTR_RE.test(idCls)) return true;
-          if (cur.querySelector && cur.querySelector(VERIFY_IFRAME_SEL)) return true;
+          if (VERIFY_ATTR_RE.test(idCls) && _ovLiveContent(cur)) return true;
+          const vf = cur.querySelector && cur.querySelector(VERIFY_IFRAME_SEL);
+          if (vf && _ovLiveContent(vf)) return true;
           const isModalLike = (cur.getAttribute && (cur.getAttribute("role") === "dialog" || cur.getAttribute("aria-modal") === "true")) || /mask|dialog|modal|overlay|punish|verify/i.test(idCls);
-          if (isModalLike) {
+          if (isModalLike && _ovLiveContent(cur)) {
             const tx = String(cur.innerText || "").replace(/\s+/g, " ").trim();
             if (tx && tx.length <= 400 && VERIFY_TEXT_RE.test(tx)) return true;
-            if (cur.nextElementSibling && /baxia|punish|captcha|verify/i.test(String(cur.nextElementSibling.className || "") + " " + String(cur.nextElementSibling.id || ""))) return true;
+            if (cur.querySelector && cur.querySelector("iframe, input[type='text'], button, [role='slider'], [class*='slide-btn']")) return true;
           }
+          const ns = cur.nextElementSibling;
+          if (ns && vis(ns) && /baxia|punish|captcha|verify/i.test(String(ns.className || "") + " " + String(ns.id || "")) && _ovLiveContent(ns)) return true;
         } catch (_) {}
       }
       return false;
@@ -500,7 +552,7 @@
           const parts = Array.from(f.querySelectorAll("input,select")).map((i) => (i.getAttribute("name") || "") + " " + (i.getAttribute("placeholder") || "") + " " + (i.id || ""));
           return /card|cvv|ccv|bank|pay|alipay|wxpay|支付宝|银行卡|支付|信用卡/i.test((f.id + " " + f.className + " " + (f.getAttribute("name") || "") + " " + parts.join(" ")).slice(0, 600));
         });
-        cap = Array.from(document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[id*="verify" i],[class*="verify-code" i],[class*="nc_icon" i],[class*="slide-verify" i],[id*="geetest" i],[class*="geetest" i],[class*="baxia-dialog" i],[class*="baxia-punish" i],[class*="nc_wrapper" i],[class*="cf-turnstile" i],[class*="g-recaptcha" i],[class*="h-captcha" i],[class*="sec-verify" i],[class*="waf-verify" i],iframe[src*="captcha" i],iframe[src*="punish" i],iframe[src*="baxia" i],iframe[src*="recaptcha" i],iframe[src*="hcaptcha" i],iframe[src*="turnstile" i],[class*="vcode" i],[id*="vcode" i]')).some((el) => vis(el));
+        cap = Array.from(document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[id*="verify" i],[class*="verify-code" i],[class*="nc_icon" i],[class*="slide-verify" i],[id*="geetest" i],[class*="geetest" i],[class*="baxia-dialog" i],[class*="baxia-punish" i],[class*="nc_wrapper" i],[class*="cf-turnstile" i],[class*="g-recaptcha" i],[class*="h-captcha" i],[class*="sec-verify" i],[class*="waf-verify" i],iframe[src*="captcha" i],iframe[src*="punish" i],iframe[src*="baxia" i],iframe[src*="recaptcha" i],iframe[src*="hcaptcha" i],iframe[src*="turnstile" i],[class*="vcode" i],[id*="vcode" i]')).some((el) => { try { if (!vis(el)) return false; const tg = String(el.tagName || '').toUpperCase(); return tg === 'IFRAME' || /iframe/i.test(el.tagName) ? _ovLiveContent(el) : isVerifyOverlay(el); } catch (_) { return false; } });
         otp = Array.from(document.querySelectorAll("input[maxlength]")).filter((i) => {
           if (!vis(i)) return false;
           const ml = Number(i.getAttribute("maxlength")) || 0;
@@ -528,7 +580,7 @@
         }
         if (!verifyOverlay) {
           for (const ve of document.querySelectorAll('[class*="baxia-dialog" i],[class*="baxia-punish" i],[class*="nc_wrapper" i],[class*="cf-turnstile" i],[class*="g-recaptcha" i],[class*="h-captcha" i],[class*="sec-verify" i],[class*="waf-verify" i],' + VERIFY_IFRAME_SEL)) {
-            if (vis(ve)) { verifyOverlay = true; break; }
+            if (vis(ve) && (String(ve.tagName || '').toUpperCase() === 'IFRAME' ? _ovLiveContent(ve) : isVerifyOverlay(ve))) { verifyOverlay = true; break; }
           }
         }
         if (verifyOverlay) hints.push("页面正被风控/安全验证弹层遮挡：切勿尝试关闭或绕过，请立即提醒运营手动完成验证");
@@ -1031,10 +1083,31 @@
       const timeout = Math.max(0, Math.min(Number(b != null ? b : (spec.ms || spec.timeout_ms || 2500)) || 0, 15000));
       return new Promise((resolve) => {
         const t0 = Date.now(); let last = Date.now(), done = false, obs = null, iv = null, to = null;
+        let lastNet = Date.now(), netCount = 0, poNet = null, netIv = null;
+        const netIdleMs = spec.network_idle === false ? 0 : Math.max(0, Number(spec.net_idle_ms != null ? spec.net_idle_ms : 300) || 0);
+        if (netIdleMs > 0) {
+          try {
+            netCount = (performance.getEntriesByType("resource") || []).length;
+            poNet = new PerformanceObserver((list) => {
+              try {
+                const es = list.getEntries();
+                for (const e of es) {
+                  const it = String(e.initiatorType || "");
+                  if (it === "xmlhttprequest" || it === "fetch" || it === "beacon" || it === "script" || it === "link" || it === "img") { lastNet = Date.now(); netCount++; }
+                }
+              } catch (_) {}
+            });
+            poNet.observe({ type: "resource", buffered: false });
+          } catch (_) {
+            try {
+              netIv = setInterval(() => { try { const n = (performance.getEntriesByType("resource") || []).length; if (n !== netCount) { netCount = n; lastNet = Date.now(); } } catch (_) {} }, 100);
+            } catch (__) {}
+          }
+        }
         const finish = (ok, extra) => {
           if (done) return; done = true;
-          try { if (obs) obs.disconnect(); clearInterval(iv); clearTimeout(to); } catch (_) {}
-          resolve(Object.assign({ ok, ready: ok, ms: Date.now() - t0 }, extra || {}));
+          try { if (obs) obs.disconnect(); if (poNet) poNet.disconnect(); if (netIv) clearInterval(netIv); clearInterval(iv); clearTimeout(to); } catch (_) {}
+          resolve(Object.assign({ ok, ready: ok, ms: Date.now() - t0, net_idle_ms: netIdleMs, net_requests: netCount }, extra || {}));
         };
         const ready = () => {
           if (document.readyState !== "complete") return false;
@@ -1044,9 +1117,10 @@
         };
         const check = () => {
           if (!ready()) return;
-          const q = Number(spec.quiet_ms || 0);
+          const q = Number(spec.quiet_ms != null ? spec.quiet_ms : (netIdleMs > 0 ? 80 : 0)) || 0;
           if (q > 0 && Date.now() - last < q) return;
-          finish(true);
+          if (netIdleMs > 0 && Date.now() - lastNet < netIdleMs) return;
+          finish(true, { net_idle: true });
         };
         try {
           obs = new MutationObserver(() => { last = Date.now(); });
@@ -1886,6 +1960,40 @@
         h = h.replace(/(<input[^>]*type=["']?password["']?[^>]*?)value=["'][^"']*["']/gi, "$1");
         return { ok: true, url: location.href, title: document.title, html: h.slice(0, 200000), truncated: h.length > 200000 };
       } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+    }
+    if (op === "replay_step") {
+      // 0.30.0 Trace-to-Skill deterministic step primitive with multi-locator chain + self-heal report
+      const s = a || {};
+      const sub = String(s.op || "click");
+      const locs = Array.isArray(s.locators) && s.locators.length ? s.locators.slice(0, 4) : [{ selector: s.selector || "", text: s.text || s.locate_text || "", near: s.near || "" }];
+      const tries = [];
+      for (let li = 0; li < locs.length; li++) {
+        const loc = locs[li] || {};
+        const selector = String(loc.selector || "");
+        const ltxtPre = String(loc.text || loc.locate_text || "");
+        if (li > 0 && !selector && !ltxtPre && loc.index == null) continue;
+        const index = li === 0 ? Number(s.index || loc.index || 0) : Number(loc.index || 0);
+        const ltxt = sub === "type" ? String(loc.text || loc.locate_text || s.locate_text || "") : String(loc.text || "");
+        const near = String(loc.near || "");
+        try {
+          if (sub === "click") {
+            const r = window.__yhOpsPageApi2026("click", index, selector, ltxt, near, null, null, !!s.double);
+            tries.push({ li, ok: !!(r && r.ok), error: r && r.error });
+            if (r && r.ok) { r.heal_locator_index = li; return r; }
+          } else if (sub === "type") {
+            const val = String(s.value != null ? s.value : (s.text_value != null ? s.text_value : ""));
+            const r = window.__yhOpsPageApi2026("type", index, selector, ltxt, val, !!s.submit, s.clear !== false, near, !!s.allow_password);
+            tries.push({ li, ok: !!(r && r.ok), error: r && r.error });
+            if (r && r.ok) { r.heal_locator_index = li; return r; }
+          } else {
+            const r = window.__yhOpsPageApi2026("key", String(s.key || ""), Array.isArray(s.modifiers) ? s.modifiers : [], index, selector);
+            tries.push({ li, ok: !!(r && r.ok), error: r && r.error });
+            if (r && r.ok) { r.heal_locator_index = li; return r; }
+          }
+        } catch (e) { tries.push({ li, error: String(e && e.message || e) }); }
+        if (s.stop_on_covered !== false && tries[tries.length - 1] && /covered|verification_overlay/.test(String(tries[tries.length - 1].error || ""))) break;
+      }
+      return { ok: false, error: "replay_step_failed", op: sub, tries };
     }
     return { ok: false, error: "unknown page op: " + op };
   };

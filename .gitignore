@@ -21,3 +21,7 @@ tests/_profile*
 tests/artifacts/
 .DS_Store
 Thumbs.db
+# v0.30.0 local skill & sentinel state
+skills.json
+skills/
+sentinels/

@@ -210,6 +210,7 @@
     <nav class="side-nav" aria-label="设置导航">
       <a href="#theme-card" class="active">外观与主题</a>
       <a href="#conn-card">看板与身份</a>
+          <a href="#ai-card">AI 模型与技能</a>
       <a href="#safety-card">安全护栏</a>
       <a href="#acct-card">站点账号库</a>
       <a href="#fleet-card">蜂群终端</a>
@@ -254,14 +255,44 @@
     </section>
 
     <section class="card" id="conn-card">
-      <h2>看板连接与身份<span class="hint">内网后端网关与团队署名</span></h2>
-      <label for="dash">看板地址（运营看板 / 插件后端）</label>
-      <input type="text" id="dash" placeholder="http://127.0.0.1:8765">
+      <h2>后端服务连接<span class="hint">本地 standalone.py 地址与访问令牌</span></h2>
+      <label for="dash">后端服务地址（standalone.py，默认 http://127.0.0.1:18765）</label>
+      <input type="text" id="dash" placeholder="http://127.0.0.1:18765">
       <label for="token">访问令牌（看板未开启鉴权时留空）</label>
       <input type="text" id="token" placeholder="留空">
       <label for="operator">操作人名称（选填，用于团队问题回传与共享流程署名）</label>
-      <input type="text" id="operator" placeholder="如：张三 / 运营A（留空则使用本机标识）">
+      <input type="text" id="operator" placeholder="如：Alex（留空则使用本机标识）">
       <div class="row"><button id="save">保存</button><button class="ghost" id="test">测试连接</button><button class="ghost" id="open">打开看板</button><span id="tres" class="msg"></span></div>
+    </section>
+
+
+    <section class="card" id="ai-card">
+      <h2>AI 模型与技能路由<span class="hint">保存到本地后端后立即生效，无需重启</span></h2>
+      <div class="row" style="gap:10px;align-items:center">
+        <label style="margin:0;min-width:88px">接口协议</label>
+        <select id="ai-protocol" style="flex:1;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-strong);background:var(--bg-canvas);color:var(--text-primary)">
+          <option value="openai">OpenAI 兼容接口（api.openai.com / DeepSeek / vLLM / Ollama /v1 等）</option>
+          <option value="ollama">Ollama 原生协议（/api/chat）</option>
+        </select>
+      </div>
+      <label for="ai-url">AI 服务地址（支持带或不带 /v1，会自动规范化）</label>
+      <input type="text" id="ai-url" placeholder="https://api.openai.com 或 http://127.0.0.1:11434">
+      <label for="ai-key">API Key（仅存后端，绝不下发到网页或日志）</label>
+      <input type="password" id="ai-key" autocomplete="off" placeholder="sk-...（本地 Ollama 可留空）">
+      <label for="ai-model">默认主模型（处理常规对话与工具规划）</label>
+      <input type="text" id="ai-model" list="ai-models-dl" placeholder="gpt-4o / qwen2.5:14b / deepseek-chat">
+      <datalist id="ai-models-dl"></datalist>
+      <div class="row" style="gap:12px;flex-wrap:wrap">
+        <div style="flex:1;min-width:180px"><label for="ai-model-fast" style="margin-top:4px">高速模型（可选，收尾与轻量任务）</label><input type="text" id="ai-model-fast" placeholder="留空则沿用主模型"></div>
+        <div style="flex:1;min-width:180px"><label for="ai-model-heal" style="margin-top:4px">自愈模型（可选，DOM 改版重定位）</label><input type="text" id="ai-model-heal" placeholder="留空则自动选高速/主模型"></div>
+      </div>
+      <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--text-secondary)">
+        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-skills-enabled" checked> 启用 Trace-to-Skill（匹配到技能时 0 Token 确定性回放）</label>
+        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-skill-heal" checked> 启用单步自愈（DOM 改版时仅修复失败的那一步并热更新技能库）</label>
+        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-auto-login" checked> 登录页优先自动使用本机账号库登录（browser_login）</label>
+        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-persist-key"> 把 API Key 也写入本地配置文件（不勾选时 Key 仅保存在后端内存，重启后需重填）</label>
+      </div>
+      <div class="row" style="margin-top:10px"><button id="ai-save">保存 AI 配置</button><button class="ghost" id="ai-probe">测试 / 拉取模型列表</button><span id="ai-msg" class="msg"></span></div>
     </section>
 
     <section class="card" id="safety-card">

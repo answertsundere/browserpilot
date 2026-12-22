@@ -8,6 +8,7 @@ EXT = os.path.join(ROOT, "extension")
 DIST = os.path.join(ROOT, "dist")
 
 FORBIDDEN = [
+    "target site", "qwen4-35b",
     "\x31\x39\x32.168.110.",
     "\u82f1\u79be",
     "babypods",

@@ -4,7 +4,7 @@
   edition: "open",
   brandName: "BrowserPilot",
   brandFull: "BrowserPilot — AI Browser Copilot",
-  defaultDash: "http://127.0.0.1:8765",
+  defaultDash: "http://127.0.0.1:18765",
   enableFleet: false,
   aiGroupTitle: "BrowserPilot",
   pageSpecs: ["baidu_search.json"],

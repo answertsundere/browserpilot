@@ -11,7 +11,7 @@
     brandShort: "BP",
     brandName: "BrowserPilot",
     brandFull: "BrowserPilot — AI Browser Copilot",
-    defaultDash: "http://127.0.0.1:8765",
+    defaultDash: "http://127.0.0.1:18765",
     defaultMode: "browser",
     footerText: "BrowserPilot · Open-Source AI Browser Copilot (MIT)",
     accountPlaceholder: {

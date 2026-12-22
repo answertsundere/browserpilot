@@ -1,174 +1,172 @@
-<div align="center">
-
 # BrowserPilot
 
-**An Open-Source, General-Purpose AI Browser Copilot with a Flagship Dual-Theme UI**
+> Open-source, local-first AI browser copilot for Chrome (Manifest V3).
+> Turn natural-language goals into real browser actions, verify what actually happened, and compile repeated work into **0-Token deterministic skills**.
 
-*Visual takeover · Camera Follow & smart tab reuse · Real-time streaming thinking · Zero-request API Sense · Artifacts Studio (annotated straight-line charts, Excel, HTML reports) · Hub Studio operations console · 3-tier safety guardrails · Workflow recording*
+**Version:** `0.30.0` · **License:** MIT · **Chrome:** 116+ (Manifest V3)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Manifest V3](https://img.shields.io/badge/Chrome%20%2F%20Edge-MV3%20116%2B-0d9488.svg)](extension/manifest.json)
-[![Python 3.9+](https://img.shields.io/badge/Backend-Zero--Dep%20Python%203.9%2B-3776ab.svg)](server/standalone.py)
-[![BYOM](https://img.shields.io/badge/Models-OpenAI%20%7C%20Ollama%20%7C%20vLLM%20%7C%20DeepSeek-c96442.svg)](#quick-start)
+[中文文档](README_ZH.md) · [Releases](https://github.com/answertsundere/browserpilot/releases) · [Issues](https://github.com/answertsundere/browserpilot/issues)
 
-[English](README.md) · [简体中文](README_ZH.md)
-
-<br/>
-
-<img src="docs/screenshots/01-hero-takeover.png" alt="BrowserPilot Visual Takeover with Dynamic Island & Vector Cursor" width="92%" />
-
-<sub><em>Live takeover overlay: whole-viewport breathing aura, crisp pure-vector SVG cursor, HUD target lock, and hover-interactive Stop Dynamic Island.</em></sub>
-
-</div>
+![BrowserPilot sidepanel](docs/screenshots/01-hero-takeover.png)
 
 ---
 
-## Why BrowserPilot?
+## Why BrowserPilot
 
-Most browser agents are either blind DOM scrapers or heavy headless scripts that lose your logged-in sessions. **BrowserPilot** lives directly inside **your real Chrome / Edge side panel** — keeping your existing cookies, showing every click visually, streaming its chain-of-thought live, and putting **zero-dependency self-hosting** and **strict local privacy** first.
+Most browser agents either click blindly from screenshots or hallucinate data from scraped HTML. BrowserPilot runs a **local Python backend + Chrome side panel extension** pair:
 
-### Dual-Theme Flagship UI (Claude Warm Editorial & Apple Crisp)
-
-<table>
-  <tr>
-    <th width="50%">Claude Warm Editorial (Light)</th>
-    <th width="50%">Apple Crisp (Dark)</th>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/02-claude-light.png" alt="Claude Warm Editorial Light Theme" width="320" /></td>
-    <td align="center"><img src="docs/screenshots/03-apple-dark.png" alt="Apple Crisp Dark Theme" width="320" /></td>
-  </tr>
-</table>
+- **Grounded execution, honest verification.** Every action returns a page fingerprint probe (`before`/`after` diff of URL, title, form values and DOM signature), top-layer dialog analysis and explicit failure reasons. Non-idempotent clicks (submit / pay / delete) are **never blindly retried**.
+- **Trace-to-Skill 2.0 (0-Token replay + self-healing).** Compile a finished run or a recorded demo into a deterministic script with typed parameter slots. Re-running costs **zero model tokens**. If a site's DOM changes, only the broken step is repaired by a model and **hot-updated back into the skill library**.
+- **Event Sentinel (7×24 browser-bound monitors).** Assign monitoring rules to an online browser (`client_id`). BrowserPilot quietly opens a background tab (or reuses an already-open tab — without stealing focus) on a schedule, reads a CSS selector or page text, and fires edge-triggered alerts (`change`, `contains`, `not_contains`, `regex`) that light up the extension badge and can optionally run a follow-up playbook or `/skill`.
+- **API Sense Replay.** Capture the read-only XHR/fetch requests a page already makes, replace `page` / `pageSize` parameters, and replay pages gently (rate-limited, same-origin, secret-redacted) instead of scrolling endlessly.
+- **Artifacts Studio.** Ask for a report or spreadsheet and get real `.xlsx` workbooks (openpyxl-style zip structure), clean HTML reports, or SVG line charts with **straight line segments** and peak/value badges.
+- **Local-first & safety gates.** Your passwords stay in `chrome.storage.local` in your own browser profile. Three safety modes (`readonly` / `confirm` / `auto`), sensitive-page action guards, and a one-click panic stop.
 
 ---
 
-## Core Features
+## What's New in v0.30.0
 
-<table>
-  <tr>
-    <th width="50%">Streaming Thinking + Live Data Ledger</th>
-    <th width="50%">3-Tier Safety Guardrails &amp; L2 Confirm</th>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/04-streaming-think-ledger.png" alt="Streaming Thinking and Live Data Ledger" width="320" /></td>
-    <td align="center"><img src="docs/screenshots/05-safety-confirm.png" alt="Safety Guardrails and Confirmation Card" width="320" /></td>
-  </tr>
-  <tr>
-    <td>
-      <ul>
-        <li>Streams <code>think_delta</code> reasoning live &amp; auto-collapses when execution begins</li>
-        <li>Editorial Markdown tables with one-click <b>Copy</b> &amp; <b>CSV Export</b></li>
-        <li>Real-time <b>Live Ledger</b> with <b>Resume from Checkpoint</b> across restarts</li>
-      </ul>
-    </td>
-    <td>
-      <ul>
-        <li>Switch instantly between <b>Auto</b>, <b>Confirm</b>, and <b>Read-Only</b> modes</li>
-        <li>Enforced <b>server-side</b> — plus per-domain <b>Read-Only Locks</b></li>
-        <li>Automatic protection against payment, OTP, and CAPTCHA submission</li>
-      </ul>
-    </td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <th width="34%">Record Mode &amp; Workflows</th>
-    <th width="33%">Artifacts Studio (Charts / Excel / HTML)</th>
-    <th width="33%">Settings &amp; Local Vault</th>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/06-workflow-record.png" alt="Workflow Cards and Record Mode Drawer" width="240" /></td>
-    <td align="center"><img src="docs/screenshots/08-artifacts-studio.png" alt="Artifacts Studio: Straight-line Charts, Excel Exports, HTML Reports" width="240" /></td>
-    <td align="center"><img src="docs/screenshots/07-options-vault.png" alt="Two-Column Settings and Local Account Vault" width="320" /></td>
-  </tr>
-  <tr>
-    <td>Passively record clicks, inputs, and navigations across pages (passwords strictly masked as <code>{{密码}}</code>). Reuse workflows with inline <code>{{variable}}</code> forms.</td>
-    <td>Generate <b>straight-line SVG charts</b> (<code>line</code>/<code>bar</code>/<code>area</code>/<code>pie</code>/<code>donut</code>), styled <b><code>.xlsx</code> + BOM CSV</b> workbooks, and sandboxed <b>HTML reports</b> with one-click download.</td>
-    <td>Two-column settings panel synced in real time with the side panel: Claude/Apple themes, auto/light/dark scheme, read-only domain locks, and local-only account vault.</td>
-  </tr>
-</table>
-
-### Built-In Capabilities
-
-- **Smart Tab Reuse & Camera Follow Mode**: Reuses existing same-host tabs instead of spawning clutter, with a live clickable `AI: <tab>` focus chip and compact Camera Follow toggle in the side panel header.
-- **Always-On Multi-Turn Context & Autonomous Fallback**: Carries recent conversation turns across requests and server restarts (`history_turns`), and falls back autonomously across extraction strategies without stalling to ask users to pick workarounds.
-- **Zero-Request API Sense (`api_sense.js`)**: Passively intercepts XHR/Fetch JSON/JSONP responses on any site (`MAIN` world, `document_start`) with automatic recursive redaction of `password`, `token`, `cookie`, `session`, cards, and phone numbers.
-- **Universal Deep Extraction (`browser_extract`)**: Extracts separated-header SPA tables, KPI cards, interactive `option_groups` (SKU/variant/tab selectors with live coordinates & selected state), `price_hints` (live vs strikethrough), and pagination metadata.
-- **Set-of-Mark Visual Grounding (`browser_vision`)**: Annotates interactive elements with numbered bounding boxes and feeds screenshots directly to multimodal VLMs.
-- **Multi-Session Persistence**: IndexedDB session history drawer (up to 60 conversations with full ledger snapshots).
-- **Annotated Straight-Line Charts & Artifacts Studio (`create_artifact`)**: Zero-dependency server module generating **strictly straight-line SVG charts** (no spline smoothing) with bold color-matched point labels, collision-free multi-series vertical stacking, viewport-clamped peak callout badges, dashed reference series, and summary footers — plus styled `.xlsx` workbooks (`openpyxl` with stdlib OOXML fallback + UTF-8 BOM CSV) and sandboxed HTML reports.
-- **Operations Hub Console (`/api/ext/hub`)**: Built-in zero-dependency web console (`http://127.0.0.1:8765/api/ext/hub`) featuring a Live Activity Feed, Slide-Over Step Replay Drawer, Clustered Issue Diagnostics with batch resolve, Member Aliases, and one-click UTF-8 BOM CSV export.
-- **17 Clean Tools**: 16 `browser_*` tools (`open`, `tabs`, `snapshot`, `click`, `type`, `key`, `eval`, `wait`, `scroll`, `close`, `do`, `patch`, `save_accounts`, `login`, `extract`, `vision`) + `create_artifact`.
+| Area | Highlights |
+|---|---|
+| **Trace-to-Skill 2.0** | `server/skill_engine.py`: compile from trace JSONL, conversation history or recorded steps; slot binding (`key=value`, quoted phrases, numeric IDs); password/verification checkpoints with one-click resume; single-step AI self-healing with locator-chain fallback and atomic `skills.json` hot-update; Hub **⚡ Skill Library** tab + side panel **🧬 编译为技能** & **0 Token 直跑** buttons. |
+| **Event Sentinel** | `server/sentinel.py` + background-tab `sentinel_probe` / `sentinel_notify` in `sw.js`: schedule-driven monitors bound to a specific online browser (`client_id`, so logged-in sessions stay local and never leak cookies). Supports optional CSS `selector` scoping, four conditions (`change`, `contains`, `not_contains`, `regex` — keyword rules are edge-triggered on False→True transitions), interval `30–86400s`, extension badge + alert history, and optional `auto_run` playbook execution (including `/skill` deterministic runs). Managed in Hub **📡 事件哨兵** tab. |
+| **API Sense Replay** | New 18th tool **`browser_api`**: `api_sense.js` records sanitized request templates (strips `Cookie`, `Authorization`, `sign` headers) and replays read-only same-origin GET / safe POST queries with parameter substitution (`1–10` pages, `300–3000ms` interval, automatic stop on `401/403`, login redirect or non-JSON). |
+| **Smart network idle** | `waitready` listens to `PerformanceObserver("resource")` across worlds so `browser_wait` and post-action settle return as soon as DOM **and** XHR/fetch traffic go quiet, instead of sleeping fixed 1.5s on every click. |
+| **No more false verification loops** | `page_ops.js` now checks for **live interactive challenge widgets** (visible slider/canvas/input/iframe, excluding `验证成功` shells). Handoff cards verify with an independent snapshot and include a circuit breaker on repeated identical handoffs. |
+| **Resumable SSE & handoff** | Clean-FIN stream drops (no `answer`/`done` before EOF) and network aborts now mark the run partial and show an inline **断点续跑** banner. Fixed the `busy=true` race that kept the resume button hidden after `finally`. Handoff cards avoid duplicate clicks and auto-verify before resuming. |
+| **Cross-browser isolation & CSRF guard** | Atomic `clientId` allocation shared by service worker and side panel; job polling strictly matches `client_id` and results are rejected if posted by another client. `standalone.py` and `ext_api` enforce a Host / Origin allowlist (extensions, localhost, loopback) instead of `Access-Control-Allow-Origin: *` and reject cross-origin POSTs. |
+| **OpenAI compatibility & model tiers** | Normalizes base URLs with or without `/v1`; sends `chat_template_kwargs` only when enabled (`OPENAI_CHAT_TEMPLATE_KWARGS=1` for vLLM/Ollama thinking toggle); reads both `reasoning_content` and `reasoning`; surfaces HTTP error bodies; supports `max_completion_tokens` fallback on newer OpenAI models; auto-retries without images when a model rejects vision input; optional `model_fast` / `model_heal` / `model_routes` tiering. |
+| **Options AI settings** | Configure `ai_url`, protocol (`openai` / `ollama`), API key (in-memory by default, optional persist), main/fast/heal models, skill auto-run & self-healing from **Extension options → AI 模型与技能** and test connectivity without restarting Python. |
+| **`eval` robustness** | `browser_eval` wraps code in an isolated `AsyncFunction` supporting top-level `return` and `await` — eliminating `SyntaxError: Illegal return statement` and `Identifier has already been declared` collisions. |
 
 ---
 
-## Architecture
+## Screenshots
 
-```mermaid
-flowchart LR
-    U["User / Side Panel<br/>(Claude & Apple Themes)"] -->|SSE Chat + Safety Mode| S["standalone.py<br/>(Zero-Dep Python 3.9+)"]
-    S -->|OpenAI / Ollama / vLLM| M["Any LLM / VLM<br/>(think_delta + tool_calls)"]
-    S -->|Job Queue + Relay| SW["MV3 Service Worker<br/>(sw.js)"]
-    SW -->|DOM + Vision + Recorder| P["Active Web Page<br/>(Shadow DOM Takeover FX)"]
-    AS["api_sense.js<br/>(Passive JSON Redaction)"] -.->|Zero Extra Requests| P
-```
+| | |
+|---|---|
+| ![Claude light](docs/screenshots/02-claude-light.png) | ![Apple dark](docs/screenshots/03-apple-dark.png) |
+| ![Streaming think & ledger](docs/screenshots/04-streaming-think-ledger.png) | ![Safety confirm](docs/screenshots/05-safety-confirm.png) |
+| ![Workflow record](docs/screenshots/06-workflow-record.png) | ![Options vault](docs/screenshots/07-options-vault.png) |
+| ![Artifacts Studio](docs/screenshots/08-artifacts-studio.png) | ![Skill Library](docs/screenshots/09-skill-library.png) |
+
+![Sentinel monitors](docs/screenshots/10-sentinel-monitors.png)
+
+![Options AI settings](docs/screenshots/11-options-ai-config.png)
 
 ---
 
 ## Quick Start
 
-### 1. Start the standalone server (zero third-party dependencies)
+### 1. Start the local backend (Python 3.10+)
+
+`standalone.py` uses **only the Python standard library** (Playwright is only needed for running E2E tests).
+
+Default port is **`18765`** (override with `--port` or `BP_PORT`; it binds to `127.0.0.1` by default).
+
+**Option A — Local Ollama (OpenAI-compatible endpoint):**
 
 ```bash
-# Option A: Local Ollama
-python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --model qwen2.5:14b
-
-# Option B: Any OpenAI-compatible API (OpenAI, DeepSeek, vLLM, LM Studio, etc.)
-python server/standalone.py --ai-url https://api.openai.com --api-key sk-YOUR_KEY --model gpt-4o
+python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol openai --model qwen2.5:14b
 ```
 
-Server listens on `http://127.0.0.1:8765` by default. Copy `.env.example` to customize defaults.
+**Option B — OpenAI / DeepSeek / any OpenAI-compatible cloud API:**
 
-### 2. Load the Chrome / Edge Extension
+```bash
+# OpenAI
+python server/standalone.py --ai-url https://api.openai.com --ai-key sk-YOUR_KEY --model gpt-4o
 
-1. Navigate to `chrome://extensions` (or `edge://extensions`).
-2. Enable **Developer mode**.
-3. Click **Load unpacked** and select the `extension/` folder (or run `python build.py` to generate a zip).
-4. Click the **BrowserPilot** toolbar icon to open the side panel.
+# DeepSeek
+python server/standalone.py --ai-url https://api.deepseek.com --ai-key sk-YOUR_KEY --model deepseek-chat
+```
+
+**Option C — Ollama native protocol:**
+
+```bash
+python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --model qwen2.5:14b
+```
+
+Both `https://api.openai.com` and `https://api.openai.com/v1` work — `/v1` is normalized automatically.
+
+Optional environment variables (or copy `.env.example` and export them in your shell):
+
+- `BP_PORT` (default `18765`), `BP_HOST` (default `127.0.0.1`), `BP_TOKEN` (optional bearer token for LAN exposure)
+- `OPENAI_BASE_URL` / `AI_URL`, `OPENAI_API_KEY` / `AI_API_KEY`, `OPENAI_MODEL` / `AI_MODEL`, `AI_PROTOCOL` (`openai` / `ollama`)
+- `BP_MODEL_FAST`, `BP_MODEL_HEAL` (model tiering for finishing/healing steps), `BP_TIERED_EXECUTION=1` (enable tiered routing)
+- `BP_SKILLS_ENABLED=0` (disable automatic skill matching), `BP_SKILL_AUTO_HEAL=0` (disable single-step self-healing)
+
+You can also set/change AI URL, protocol, API key and models later from **chrome://extensions → BrowserPilot → Details → Extension options → AI 模型与技能**.
+
+### 2. Load the Chrome extension
+
+**From Release ZIP:**
+
+1. Download `browserpilot-extension-0.30.0.zip` from [Releases](https://github.com/answertsundere/browserpilot/releases).
+2. Unzip it into a folder (you should see `manifest.json` directly inside that folder).
+3. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the unzipped folder.
+
+**From source:**
+
+1. Open `chrome://extensions` → **Developer mode** → **Load unpacked**.
+2. Select this repository's `extension/` folder.
+3. Click the BrowserPilot toolbar icon to open the side panel. Pin it for quick access.
+
+### 3. Run a skill at 0 Token or set up a Sentinel
+
+- Finish any multi-step task, then click **🧬 编译为技能** in the answer footer — or record a demo and click **存为工作流**.
+- Next time, click **0 Token 直跑** on the workflow card (or say "运行技能 …" in chat). BrowserPilot replays the steps deterministically and repairs only a broken step if the page changed.
+- Open the **进化总控台** (Hub, `http://127.0.0.1:18765/api/ext/hub`) to browse/edit skills, view sentinel monitors, or compile past runs into skills directly from the activity replay drawer.
+- Set an `Authorization` / token on the server (`--token` / `BP_TOKEN`) if you expose `--host 0.0.0.0` on a LAN. **Sentinel monitors require at least one connected browser with its relay online** (open side panel or background relay) so `client_id` can run probes.
+
+### Automatic extension updates
+
+When your extension talks to a running `standalone.py`, `updateCheck` queries `/api/ext/release`:
+
+1. It first looks for `server/static/browserpilot-extension-X.Y.Z.zip` on the server.
+2. If none exists, it falls back to the public GitHub Releases API (proxied through your local backend so downloads work reliably, with SHA-256 verification when supplied in the release notes).
+3. Updates are applied in place via Chrome's File System Access API and `chrome.runtime.reload()`.
 
 ---
 
-## Verified Stress-Test Results
+## Architecture
 
-Tested end-to-end with real Chrome + real `qwen4-35b-a3b` (OpenAI-compatible streaming + native thinking + VLM):
+```
+┌──────────────────────────── Chrome (MV3) ───────────────────────────┐
+│  sidepanel.js  ── SSE ──►  server/ext_api.py  (standalone.py)       │
+│       │                          │                                  │
+│  service worker (sw.js)          ├── skill_engine.py (0-Token)      │
+│   ├── page_ops.js  (ISOLATED)    ├── sentinel.py     (7×24 monitors)│
+│   ├── api_sense.js (MAIN world)  ├── artifact_studio.py             │
+│   └── job relay (long-poll)      └── hub_studio.py (/api/ext/hub)    │
+└─────────────────────────────────────────────────────────────────────┘
+```
 
-| Scenario | Result | Key Metrics |
-|---|---|---|
-| **A. Stacked Modals + 6 Interactive SKUs + API Sense** | **PASS** | `6/6` exact live & strikethrough prices extracted, `16` live `think_delta` chunks (first token `0.5s`), secret token redacted (`no_secret_leak=true`) |
-| **B. Read-Only Safety Guardrail Live Enforcement** | **PASS** | Blocked dangerous `#danger-btn` click in `2.69s`, server-side click count strictly **`0`**, `blocked_event_seen=true` |
-| **C. Set-of-Mark `browser_vision` Annotation** | **PASS** | Returned numbered bounding marks + base64 JPEG screenshot cleanly |
-| **D. Self-Contained Suite & Zero-Leak Audit** | **PASS** | 100% pass across AST/JS checks, unit contracts, Chrome E2E, API Sense redaction, and password-masked recording |
+- **18 LLM tools:** `browser_open`, `browser_tabs`, `browser_snapshot`, `browser_click`, `browser_key`, `browser_type`, `browser_eval`, `browser_wait`, `browser_scroll`, `browser_close`, `browser_do` (1–12 batched steps), `browser_patch`, `browser_save_accounts`, `browser_login`, `browser_extract`, `browser_vision` (Set-of-Mark screenshots), `browser_api` (API Sense replay), `create_artifact`.
+- **HTTP endpoints** (under `/api/ext/...`): `/chat` (SSE), `/ai/ask`, `/ai/stop`, `/ai/decision`, `/status`, `/config` (GET + POST), `/jobs/*`, `/skills`, `/sentinels`, `/artifact`, `/release`, `/release/download`, `/evolve/*`, `/trace/*`, `/hub`.
 
-Run the test suite yourself:
+## Security & Privacy Notes
+
+- **Passwords:** Stored locally in your browser profile (`chrome.storage.local`). Model prompts receive only non-secret account metadata (`label`, `domains`, `username`, `auto_login` flag), never passwords. Recorded password steps are masked as `{{密码}}` and paused for you or the local vault at execution time.
+- **Origin & Host checks:** Local server rejects browser cross-site requests carrying untrusted `Origin` headers and non-local `Host` headers (DNS rebinding defense). Set `BP_TOKEN` when binding to non-loopback interfaces.
+- **Clicks:** Payment/captcha/submit URLs and submit-type clicks block auto-retry and honor `sensitive_guard` / `readonly` / `confirm` modes.
+
+## Development & Tests
 
 ```bash
+# Full suite: zero-leak audit, syntax checks, v0.30 core contracts,
+# server unit contracts, local HTTP server check, and real Chrome E2E
 python tests/test_suite.py
+
+# Skip Chrome E2E (e.g. minimal CI container without Chrome)
+python tests/test_suite.py --no-browser
+
+# Standalone v0.30 unit & contract suite
+python tests/test_v030.py
+
+# Build extension zip into dist/ with zero-leak audit
 python build.py
 ```
 
----
+## License
 
-## Privacy & Security
-
-- **Local-First Account Vault**: Site credentials live strictly in `chrome.storage.local` — never sent to snapshots, traces, or server logs.
-- **Automatic Outbound Redaction**: API Sense and server-side `redact()` strip passwords, tokens, cookies, emails, phone numbers, and card numbers before entering model context.
-- **Password-Masked Recording**: Record Mode never reads plaintext values from `type="password"` or credential-named fields.
-- **Human-in-the-Loop Risk Handoff**: Automatically stops and hands off CAPTCHAs, SMS codes, and QR logins to the user.
-
----
-
-## Contributing & License
-
-PRs and feature proposals are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
-Released under the [MIT License](LICENSE).
+MIT — see [LICENSE](LICENSE).

@@ -2,14 +2,14 @@
 // Responsibilities: backend HTTP proxy, browser automation relay, takeover overlay, recorder, job polling.
 "use strict";
 importScripts("runtime_config.js");
-const RUNTIME_CFG = self.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:8765", enableFleet: false, extraScripts: [], aiGroupTitle: "BrowserPilot", pageSpecs: ["baidu_search.json"] };
+const RUNTIME_CFG = self.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false, extraScripts: [], aiGroupTitle: "BrowserPilot", pageSpecs: ["baidu_search.json"] };
 if (Array.isArray(RUNTIME_CFG.extraScripts)) {
   for (const _sc of RUNTIME_CFG.extraScripts) {
     try { importScripts(_sc); } catch (_) {}
   }
 }
 
-const DEF_CFG = { dash: RUNTIME_CFG.defaultDash || "http://127.0.0.1:8765", token: "", clientId: "" };
+const DEF_CFG = { dash: RUNTIME_CFG.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitComplete(tabId, ms) {
   const t0 = Date.now();
@@ -21,12 +21,34 @@ async function waitComplete(tabId, ms) {
 }
 
 async function cfg() { return await chrome.storage.local.get(DEF_CFG); }
+let _clientIdCache = "";
+let _clientIdPromise = null;
 async function clientId() {
-  const s = await chrome.storage.local.get({ clientId: "" });
-  if (s.clientId) return s.clientId;
-  const id = "ext-" + Math.random().toString(36).slice(2, 10);
-  await chrome.storage.local.set({ clientId: id });
-  return id;
+  // v0.30.0：chrome.storage.local 读写串行化 + 二次回读确认，杜绝 SW 冷启动与侧栏同时生成两个 clientId 后互相覆盖/串号。
+  if (_clientIdCache) return _clientIdCache;
+  if (!_clientIdPromise) {
+    _clientIdPromise = (async () => {
+      const s = await chrome.storage.local.get({ clientId: "" });
+      let cid = String(s.clientId || "");
+      if (!cid) {
+        cid = "ext-" + Math.random().toString(36).slice(2, 10);
+        await chrome.storage.local.set({ clientId: cid });
+      }
+      const back = await chrome.storage.local.get({ clientId: "" });
+      if (back.clientId && back.clientId !== cid) {
+        // 另一上下文已先写入 → 以后写入者为准，本上下文切换并同步给侧栏
+        cid = String(back.clientId);
+      } else if (back.clientId === cid) {
+        cid = String(back.clientId);
+      } else {
+        await chrome.storage.local.set({ clientId: cid });
+      }
+      _clientIdCache = cid;
+      try { chrome.storage.onChanged.addListener((ch, area) => { if (area === "local" && ch.clientId && ch.clientId.newValue) _clientIdCache = String(ch.clientId.newValue); }); } catch (_) {}
+      return cid;
+    })().finally(() => { _clientIdPromise = null; });
+  }
+  return _clientIdPromise;
 }
 
 // ---------------------------------------------------------------- 看板请求
@@ -846,7 +868,19 @@ async function _traceDom(tabId, r) {
 }
 async function pageEval(code) {
   try {
-    let r = (0, eval)(String(code));
+    // v0.30.0：把模型给的代码片段包进隔离的 async Function（支持顶层 return / await，不污染页面全局词法环境，杜绝 Illegal return statement 与 const 重复声明）
+    const AsyncFn = Object.getPrototypeOf(async function(){}).constructor;
+    const src = String(code || "");
+    let fn;
+    try {
+      fn = new AsyncFn('"use strict";\nreturn (\n' + src + '\n);');
+    } catch (_) {
+      fn = new AsyncFn('"use strict";\n' + src);
+    }
+    let r = await Promise.race([
+      fn(),
+      new Promise(function (_, rej) { setTimeout(function () { rej(new Error("eval_async_timeout")); }, 12000); })
+    ]);
     if (r && (typeof r === "object" || typeof r === "function") && typeof r.then === "function") {
       r = await Promise.race([
         r,
@@ -1635,7 +1669,16 @@ async function _browserOp(op, a) {
       const deadline = Date.now() + budget;
       const wantUrl = String(a.url_contains || "").slice(0, 200), wantSel = String(a.selector || "").slice(0, 200);   // 0.16.0 等 URL 片段 / 等 CSS 选择器出现
       await pageFx(tabId, "start", { label: a.text ? "等待页面出现目标内容" : (wantUrl ? "等待页面跳转到目标地址" : (wantSel ? "等待目标元素出现" : "等待页面响应")), thinking: true });
-      if (!a.text && !wantUrl && !wantSel) { await _wait(budget); await pageFx(tabId, "done", { label: "等待结束" }); return { ok: true, waited_ms: budget }; }
+      if (!a.text && !wantUrl && !wantSel) {
+        if (a.network_idle !== false) {
+          // v0.30.0 智能网络空闲等待：DOM + XHR/fetch 静默 net_idle_ms 后提前返回，不再死等满 ms
+          const netMs = Math.max(100, Math.min(Number(a.net_idle_ms || 350) || 350, 3000));
+          const wr = await settle(tabId, { quiet_ms: 80, net_idle_ms: netMs }, budget);
+          await pageFx(tabId, "done", { label: wr && wr.ok ? "页面与网络已静默" : "等待结束" });
+          return { ok: true, waited_ms: (wr && wr.ms) || budget, smart_wait: true, net_idle: !!(wr && wr.net_idle !== false) };
+        }
+        await _wait(budget); await pageFx(tabId, "done", { label: "等待结束" }); return { ok: true, waited_ms: budget };
+      }
       const needPage = !!(wantSel || a.text);
       let poll = 200;
       while (Date.now() < deadline) {
@@ -1645,12 +1688,100 @@ async function _browserOp(op, a) {
         }
         let found = !needPage;
         if (needPage) { const r = await _observe(inject(tabId, "ISOLATED", pageFn("check"), [wantSel, a.text || ""])); found = !!(r && r.found); }
-        if (urlOk && found) { await pageFx(tabId, "done", { label: wantUrl && !needPage ? "页面已跳转到目标地址" : "目标内容已出现" }); return { ok: true, found: true, url: curUrl || undefined, ms: budget - (deadline - Date.now()) }; }
+        if (urlOk && found) {
+          if (a.network_idle !== false) {
+            await settle(tabId, { quiet_ms: 60, net_idle_ms: Number(a.net_idle_ms || 300) || 300 }, Math.min(1200, Math.max(150, deadline - Date.now())));
+          }
+          await pageFx(tabId, "done", { label: wantUrl && !needPage ? "页面已跳转到目标地址" : "目标内容已出现" });
+          return { ok: true, found: true, network_idle: a.network_idle !== false, url: curUrl || undefined, ms: budget - (deadline - Date.now()) };
+        }
         await _wait(Math.min(poll, Math.max(0, deadline - Date.now())));
         poll = Math.min(Math.round(poll * 1.5), 600);   // 自适应轮询：短等快、长等省，最多 600ms 一次
       }
       await pageFx(tabId, "error", { label: "等待目标内容超时" });
       return { ok: false, error: "timeout", found: false, url_contains: wantUrl || undefined, selector: wantSel || "", text: a.text || "" };
+    }
+    case "sentinel_probe": {
+      // v0.30.0 Event Sentinel：非激活后台标签页静默读取页面/选择器文本，不抢用户前台焦点；新建临时标签读完自动关闭
+      let tabId = a.tab_id || null;
+      let createdTab = false;
+      const targetUrl = String(a.url || "").trim();
+      if (targetUrl) {
+        let reuse = null;
+        try {
+          const wantU = new URL(targetUrl);
+          const tabs = await chrome.tabs.query({});
+          reuse = tabs.find((t) => { try { if (!t.id || !t.url) return false; const u = new URL(t.url); return u.origin === wantU.origin && (u.pathname === wantU.pathname || u.pathname.startsWith(wantU.pathname.replace(/\/$/, "") + "/")); } catch (_) { return false; } }) || null;
+        } catch (_) {}
+        if (reuse) tabId = reuse.id;
+        else {
+          const nt = await chrome.tabs.create({ url: targetUrl, active: false });
+          tabId = nt.id; createdTab = true;
+        }
+      } else if (!tabId) {
+        tabId = await activeTabId();
+      }
+      try {
+        if (createdTab) { await waitComplete(tabId, a.timeout_ms || 15000); await settle(tabId, { quiet_ms: 80, net_idle_ms: 300 }, 5000); }
+        const sel = String(a.selector || "");
+        const out = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: (selector) => {
+            try {
+              let txt = "";
+              if (selector) {
+                const els = document.querySelectorAll(selector);
+                const parts = [];
+                for (let i = 0; i < Math.min(els.length, 20); i++) parts.push(String(els[i].innerText || els[i].textContent || ""));
+                txt = parts.join("\n").trim();
+                if (!txt) return { ok: true, found_selector: false, text: "", url: location.href, title: document.title };
+              } else {
+                txt = String((document.body && document.body.innerText) || "").slice(0, 16000);
+              }
+              return { ok: true, found_selector: true, text: txt, url: location.href, title: document.title };
+            } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+          },
+          args: [sel]
+        });
+        const r = (out && out[0] && out[0].result) || { ok: false, error: "empty probe result" };
+        return Object.assign({ tab_id: tabId, background: true }, r);
+      } finally {
+        if (createdTab) { try { await chrome.tabs.remove(tabId); } catch (_) {} }
+      }
+    }
+    case "sentinel_notify": {
+      const title = String(a.title || "BrowserPilot 哨兵").slice(0, 60);
+      try {
+        await chrome.action.setBadgeBackgroundColor({ color: "#dc2626" });
+        await chrome.action.setBadgeText({ text: "警" });
+        setTimeout(() => { try { chrome.action.setBadgeText({ text: "" }); } catch (_) {} }, 30000);
+      } catch (_) {}
+      try {
+        const prev = await chrome.storage.local.get({ sentinelNotices: [] });
+        const arr = [{ ts: Date.now(), title, body: String(a.body || "").slice(0, 160) }].concat(prev.sentinelNotices || []).slice(0, 20);
+        await chrome.storage.local.set({ sentinelNotices: arr });
+      } catch (_) {}
+      return { ok: true };
+    }
+    case "api": {
+      const tabId = a.tab_id || await activeTabId();
+      await assertWebTab(tabId);
+      const action = String(a.action || (a.list ? "list" : "replay")).toLowerCase();
+      const fnMain = async function (act, payload) {
+        if (!window.__yhApiSenseApi) return { ok: false, error: "api_sense_not_ready", message: "API Sense 尚未在该页面初始化（刷新页面后再试）" };
+        if (act === "list") return { ok: true, templates: await window.__yhApiSenseApi.listTemplates(payload.url_contains || payload.query || "") };
+        return await window.__yhApiSenseApi.replay(payload || {});
+      };
+      // async function in MAIN world via executeScript func (no string eval, supports return + await natively)
+      const res = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: fnMain, args: [action, a || {}] });
+      const r = res && res[0] ? res[0].result : null;
+      return r && typeof r === "object" ? Object.assign({ tab_id: tabId }, r) : { ok: false, error: "api_replay_no_result" };
+    }
+    case "replay_step": {
+      const tabId = a.tab_id || await activeTabId();
+      await assertWebTab(tabId);
+      const r = await injectAt(tabId, "replay_step", [a || {}], a.frame != null ? a.frame : null);
+      return Object.assign({ tab_id: tabId }, r || { ok: false, error: "replay_step_no_result" });
     }
     case "eval": {
       const tabId = a.tab_id || await activeTabId();
@@ -1790,7 +1921,7 @@ async function runJob(job) {
     out = { ok: false, error: (e && e.message) || String(e) };
   }
   out.ms = Date.now() - t0;
-  out.client_id = await clientId();
+  out.client_id = String(job.client_id || "") || await clientId();
   return out;
 }
 
@@ -1807,8 +1938,9 @@ let relayOn = false;
 async function relayLoop() {
   if (relayOn) return;
   relayOn = true;
-  const cid = await clientId();
+  let cid = await clientId();
   while (relayOn) {
+    cid = await clientId();
     let wait = 3000;
     try {
       const r = await dashFetch("/api/ext/jobs/next?client_id=" + encodeURIComponent(cid) + "&wait=20", { signal: AbortSignal.timeout(30000) });
@@ -1846,6 +1978,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || !msg.type) return { ok: false, error: "bad message" };
     switch (msg.type) {
       case "ping": return { ok: true, t: Date.now(), relay: relayOn };
+      case "ensureClientId": return { ok: true, clientId: await clientId() };
       case "openSidePanel": {
         // 用户手势（页面上的点击）只随这条消息传到 onMessage 的同步栈内：
         // sidePanel.open() 必须是本分支的第一件事，之前任何 await（storage.set / sendMessage /
@@ -2268,7 +2401,7 @@ async function updateApply() {
   updBusy = true;
   await updSet({ busy: true, error: "" });
   try {
-    const r = await dashFetch(st.latest.url, { raw: true });
+    const r = /^https?:\/\//i.test(String(st.latest.url || "")) ? await (async () => { const res = await fetch(st.latest.url, { headers: { Accept: "application/zip" } }); const buf = await res.arrayBuffer(); return { ok: res.ok, status: res.status, buf }; })() : await dashFetch(st.latest.url, { raw: true });
     const buf = r && r.buf;
     if (!r.ok || !buf) throw new Error(r.error || ("下载失败 HTTP " + r.status));
     const digest = await crypto.subtle.digest("SHA-256", buf);
@@ -2341,7 +2474,7 @@ async function idbSet(k, v) { try { const db = await idbOpen(); const tx = db.tr
 async function idbOpen() {
   if (!idbOpen.db) {
     idbOpen.db = await new Promise((res, rej) => {
-      const q = indexedDB.open("yh-ops-updater", 1);
+      const q = indexedDB.open("browserpilot-updater", 1);
       q.onupgradeneeded = () => q.result.createObjectStore("kv");
       q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
     });
