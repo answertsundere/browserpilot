@@ -2329,6 +2329,11 @@
       }
       return { ok: false, error: "replay_step_failed", op: sub, tries };
     }
+    // v0.36.0 SPEC-003 只读 IM 原语：委托 im_engine.js（ISOLATED 世界，幂等 __yhIM），本文件不解析任何 IM DOM、不派发输入
+    if (op === "im_map" || op === "im_list" || op === "im_open" || op === "im_read") {
+      if (!window.__yhIM || typeof window.__yhIM.run !== "function") return { ok: false, error: "E_IM_ENGINE_MISSING", code: "E_IM_ENGINE_MISSING" };
+      return await window.__yhIM.run(op, a || {});
+    }
     return { ok: false, error: "unknown page op: " + op };
   };
 })();

@@ -15,7 +15,7 @@ var RuntimeAgent = (function () {
   var PROTOCOL_VERSION = 3;
   var TOOLS = ["open", "tabs", "snapshot", "extract", "click", "type", "key", "scroll", "vision", "wait", "do", "batch",
     "close", "hover", "drag", "patch", "login", "eval", "record", "mine_components", "flywheel_status", "flywheel_pull",
-    "region_pick", "marks"];
+    "region_pick", "marks", "im_map", "im_list", "im_open", "im_read", "im_sync"];   // v0.36.0 SPEC-003：只读 IM 原语进能力表（gate 要求 op ∈ tools）
   var state = { envId: "", clientId: "", gen: 0, conn: "", registered: false, lastRegister: 0, mode: "focus", revoked: false };
   var _pending = null;
 
@@ -81,7 +81,7 @@ var RuntimeAgent = (function () {
       extension_version: ver,
       protocol_version: PROTOCOL_VERSION,
       tools: TOOLS,
-      spec_versions: { "SPEC-001": 1, "SPEC-002": 1 },
+      spec_versions: Object.assign({ "SPEC-001": 1, "SPEC-002": 1, "SPEC-003": 1 }, (await getK({ imSpecVersions: {} })).imSpecVersions || {}),   // v0.36.0：IM 规格版本表（sw.js _refreshImSpecVersions 写入）
       background_capture: false,       // M1: no CDP background screenshot yet (stays honest until measured)
       persistent_outbox: true,     // resultOutbox in chrome.storage.local survives SW restart (v0.35.0 F1)
       transports: ["extension"],
@@ -153,7 +153,7 @@ var RuntimeAgent = (function () {
 
   async function onStorageChanged(ch, area) {
     if (area !== "local" || !ch) return;
-    if (ch.envMode || ch.envLabel || ch.envTags || ch.dash) {
+    if (ch.envMode || ch.envLabel || ch.envTags || ch.dash || ch.imSpecVersions) {   // v0.36.0：IM 规格版本变化 → 重注册让中心 gate 拿到新 spec_versions
       state.registered = false;             // re-register with the new mode / label / tags on next poll
       await register("storage");
     }

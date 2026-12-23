@@ -41,7 +41,7 @@ _CLIENT_RE = re.compile(r"^[A-Za-z0-9:._-]{3,96}$")
 _MODES = ("focus", "background")
 # Only these ops reach a terminal whose env is offline / cooldown / human (SPEC-001 §4.2 row 4).
 _READONLY_OPS = frozenset(["status", "snapshot", "extract", "tabs", "vision", "im_list", "im_read", "im_map",
-                           "im_sync", "mine_components", "flywheel_status", "flywheel_pull", "wait", "scroll"])
+                           "im_sync", "im_open", "mine_components", "flywheel_status", "flywheel_pull", "wait", "scroll"])   # v0.36.0：im_open 只读（SPEC-003 M3）
 _V3_OPS_PREFIX = ("im_", "env_")
 _LOCK = threading.RLock()
 _DB = {"path": None, "conn": None, "ident": 0}
@@ -405,6 +405,31 @@ def note_job(env_id):
 _CONTROLS = {}          # env_id -> {"cancels": [job_id...], "hints": [...]}  (in-memory, drained by jobs/next)
 
 
+_CONTROL_HOOKS = []
+
+
+def register_control_hook(fn):
+    """Register a zero-arg callback fired whenever cancels/hints are queued (wakes sleeping jobs/next long-polls)."""
+    if callable(fn) and fn not in _CONTROL_HOOKS:
+        _CONTROL_HOOKS.append(fn)
+
+
+def _fire_control_hooks():
+    for fn in list(_CONTROL_HOOKS):
+        try:
+            fn()
+        except Exception:
+            pass
+
+
+def has_controls(env_id):
+    if not env_id:
+        return False
+    with _LOCK:
+        slot = _CONTROLS.get(env_id)
+        return bool(slot and (slot["cancels"] or slot["hints"]))
+
+
 def queue_cancel(env_id, jid):
     if not env_id:
         return 0
@@ -412,7 +437,9 @@ def queue_cancel(env_id, jid):
         slot = _CONTROLS.setdefault(env_id, {"cancels": [], "hints": []})
         if jid not in slot["cancels"]:
             slot["cancels"].append(jid)
-        return len(slot["cancels"])
+        n = len(slot["cancels"])
+    _fire_control_hooks()
+    return n
 
 
 def queue_hint(env_id, hint):
@@ -420,6 +447,7 @@ def queue_hint(env_id, hint):
         return
     with _LOCK:
         _CONTROLS.setdefault(env_id, {"cancels": [], "hints": []})["hints"].append(hint)
+    _fire_control_hooks()
 
 
 def pop_controls(env_id):

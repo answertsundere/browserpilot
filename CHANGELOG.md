@@ -2,6 +2,47 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.36.0 — Read-only IM primitives (SPEC-003 M3): spec-driven DOM engine, watch_set subscriptions & reliable event channel
+
+Ships milestone **M3 (read-only IM)** from `specs/SPEC-003-im-event-protocol.md` on top of the v0.35.0 reliable execution kernel and the v0.34.1 stability hardening. **No IM write operation is enabled in this release**: `im_send` is refused both centrally (`403 E_IM_SEND_DISABLED` on `/api/ext/im/invoke` and `/api/ext/jobs/submit`) and in the extension engine.
+
+### Read-only IM primitives (`im_map`, `im_list`, `im_open`, `im_read`, `im_watch`, `im_sync`)
+
+- **Platform-independent engine (`extension/im_engine.js`)**: runs in the page ISOLATED world and is also safe to `importScripts` in the service worker (where it exports only pure helpers `sha256Hex` / `summaryText` / `redactText` / `eventIdFor` via `self.IMShared`).
+  - `im_map` — selector hit counts, frame info, virtualization flags, input element kind; **counts only, never returns message text or input values** (`E_NO_SPEC`, `E_FRAME`).
+  - `im_list` — virtualized list traversal using `MessageChannel` macrotasks (not slowed down by background-tab `setTimeout` throttling), stops as soon as `search` matches a `peer_key` or name, restores `scrollTop` on exit; returns `E_LIST_STUCK` after 3 non-advancing scroll pages.
+  - `im_open` — dispatches untrusted `pointer`/`mouse`/`click` events on the matching conversation item, waits `thread.stableMs` for a stable thread signature, restores the previously focused element; returns `E_PEER_NOT_FOUND` / `E_THREAD_UNSTABLE`.
+  - `im_read` — normalizes bubbles into `Thread` (`messages`, `has_more`, `loaded_span`), deduplicates by `message_id` (`data-id` attr or `mh-<fnv1a64>` hash fallback so two identical text bubbles never collide), supports `limit` and `before_ts`, truncates text above 2,000 chars with `truncated:true`, never transports `raw_hint`.
+  - `im_watch` — subscription managed through `POST /api/ext/im/watch` (`env` watch config + `watch_set[{op,spec,peers,kinds}]` hints delivered over `jobs/next` / `ctrl_only=1`); **occupies no per-env serial job slot**. Content script `bp-im-watch` is registered and back-injected into already-open matching tabs.
+  - `im_sync` — cursor-based reconciliation pull from `GET /api/ext/im/events` stored in `chrome.storage.local.imSyncCursor`.
+- **JSON specs + verified centre overrides**: `extension/page_specs/im_demo.json` (`kind: "im"`, `min_version`, `min_extension`) loads from the package; `GET/POST /api/ext/im/specs` serves canonical-JSON `spec_json` + `sha256` + HMAC `sig` envelopes. Terminals verify `sha256` in JS (`IMShared.sha256Hex`) before accepting any remote spec, cache verified specs locally, and report `spec_versions[spec_id]` through `caps.spec_versions` (merged from `imSpecVersions` in `runtime_agent.js`). Stale terminals receive **`E_SPEC_STALE`** (HTTP 409, `code: "E_SPEC_STALE"`) on both `/api/ext/im/invoke` and `/api/ext/jobs/submit` until they pull the spec and re-register (automatic via `storage.onChanged`).
+- **Optional local adapters only**: pure local functions on `window.__yhIMAdapters[name]` — remote JavaScript is never downloaded or evaluated, matching the Component Flywheel rule.
+
+### Reliable IM event channel & `im_store.db` (SPEC-003 §6–§8)
+
+- **Extension outbox**: the ISOLATED-world observer writes events into `chrome.storage.local.imEventOutbox` (a map keyed by `event_id = sha256(env_id, peer_key, message_id, kind)`, idempotent overwrite, bounded to 5,000 newest) — events survive service-worker termination. Virtualized lists suppress false `peer_added` / `peer_removed` during scroll; first sight of a thread seeds message IDs without replaying history.
+- **SW batch uploader**: triggered by `storage.onChanged` (200 ms debounce), a `im-event-flush` alarm, and a relay-loop piggyback every 3 s. Sends up to 50 events per POST to `/api/ext/im/events` with `{env_id, gen, events}`, treats a batch as delivered only when `status === 200` and `data.ok` and `Array.isArray(data.ack)` are true, re-reads storage before deleting acknowledged IDs (concurrent pushes are never clobbered), and backs off exponentially **5 s → 10 s → 20 s → 40 s → 60 s** on network/5xx errors or stale-generation rejections.
+- **Centre storage (`server/im_store.py` → `im_store.db`, override path with `BP_IM_STORE_DB`)**: `events` (`event_id` PRIMARY KEY, `INSERT OR IGNORE`), `streams` (`rowid` cursor per env/spec), `peers`, `facts` (`source_event_id` mandatory), `todos`, plus `specs` and `subscriptions`. Returns `{ack, cursor}` so clients can confirm and resume with `?since=<cursor>`. Server re-applies phone/email/ID-card redaction and caps `summary` at 60 characters; message bodies and `raw_hint` are **never persisted** in `im_store.db`. Retention: events 30 days, facts 180 days.
+- **Context isolation**: `GET /api/ext/im/context?env_id=&peer_key=` scopes every SQL query by `(env_id, peer_key)` and returns `conversation_id = "im:<env_id>:<peer_key>"` with that peer's fact card, events and open todos only.
+
+### Fixed / hardened in this release
+
+1. **Cancelled tasks and `im_watch` subscriptions no longer wait up to 20 s behind an idle long-poll** (`runtime_store.py` + `ext_api.py`): `queue_hint` / `queue_cancel` now fire control hooks that notify `JOBS.lock` waiters; `JOBS.next(..., env_id=)` returns immediately when `has_controls(env_id)` is true so `jobs/next` immediately delivers `cancels` / `watch_set`.
+2. **`watch_set` and `cancels` no longer ignored on `200 OK` empty-poll bodies** (`extension/sw.js`): `jobs/next` empty responses carry `ok: false`, which makes `dashFetch`'s derived `r.ok` false; both the main `relayLoop` and `_watchCancelWhile` now read `r.data.cancels` / `r.data.watch_set` directly without gating on `r.ok`.
+3. **`jobs/submit` consistency with `im_send` ban and spec gate**: `im_send` is rejected at `jobs/submit` (`403 E_IM_SEND_DISABLED`) before queueing; `spec_min_version` defaults to the centre spec's `min_version` when `spec_id` is present, and the centre attaches its authoritative `spec` JSON only for read-only `im_*` operations (`im_map/list/open/read/sync`).
+
+### Hub & Ops Assistant page
+
+- Hub **环境矩阵** tab adds a read-only **IM 事件流** summary table (`#im-body`, 20 latest summaries, redacted and ≤60 chars; raw message bodies never enter the Hub).
+- Ops Assistant download page ships the v0.36.0 extension package (manifest version `0.36.0` verified, `im_engine.js` and `page_specs/im_demo.json` included).
+
+### Tests & CI
+
+- New `tests/test_v036_im.py`:
+  - `--no-browser` unit suite (55 checks): spec schema validation, sha256 canonical hashing, HMAC signature fields, spec version monotonicity, watch `queue_hint` → `jobs/next` `watch_set` delivery, event ingest idempotency / ack / `INSERT OR IGNORE` / cursor pagination, redaction & length cap, batch size limit, stale generation / unknown env refusal, `im_send` blocked on both `/api/ext/im/invoke` and `/api/ext/jobs/submit`, fact context isolation, CSRF Origin guard on all IM routes, and control-hook wake latency (`queue_hint` wakes a 20 s long-poll in < 0.5 s).
+  - Full real-Chrome E2E: mock IM page with a 500-conversation virtual list (reaches #480 via `im_list search`), no-`data-id` consecutive identical text bubbles get distinct `message_id`s, two-phase async thread render, V4 strict read-only invariants (`document.activeElement`, composer draft, send count, `.mine` bubble count and page POST count unchanged across all `im_*` primitives), V2 live delivery (`msg_in` and `unread`), 60 s centre outage with `Target.closeTarget` service-worker termination (outbox survives on disk, new worker's boot flush backs off, all events replay automatically after recovery with `env_total == env_distinct` exactly-once), V3 `E_SPEC_STALE` → verified `sha256` pull → automatic re-register with `spec_versions.im_demo = 2`, V6 peer fact isolation, `im_sync` cursor agreement, and Hub IM summary table.
+- CI (`.github/workflows/ci.yml`): AST check includes `server/im_store.py` and runs `python tests/test_v036_im.py --no-browser`.
+
 ## v0.35.0 — Reliable Execution Kernel (SPEC-002 fault matrix F1–F8, dual-gate idempotency, persistent outbox & step ledger) + v0.34.1 stability hardening
 
 *Ships the Reliable Execution Kernel (roadmap milestone M2; staged under working version 0.35.0 because v0.33.1/v0.34.0/v0.34.1 were used by hot-fix and control-plane releases) together with the v0.34.1 stability fixes folded in.*

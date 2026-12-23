@@ -147,6 +147,10 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 - **步骤账本与 CDP 终端桥**：`GET /api/ext/steps`、`GET /api/ext/steps/<id>`、`GET /api/ext/steps/summary`（含 `needs_reconcile`）、`POST /api/ext/envs/<id>/events`（companion 断网本地持久缓冲、恢复按序自动转发，终端环境恢复 `idle`）；Hub「🖥 环境矩阵」新增 unknown 步骤 KPI 与「任务步骤账本」表。
 - **速度与稳定性加固（并入 v0.33.1 + v0.34.1）**：只有真实注入超时和任务硬超时才打坏标签页熔断（装饰性 settle 超时不再误熔断）；按操作分级的客户端预算与服务端中继上限对齐（批 22–50s / open|wait 28s / 其它 22s）；`open` 四分支严格校验 URL 匹配与就绪状态（`page_load_timeout` / `frame_swapped` 标 `retryable:true`）；`cancelled` 与 `cancelled_after_send` 不当作可重试超时。
 - **接口**：`GET /api/ext/envs`、`GET /api/ext/envs/<id>`、`GET /api/ext/envs/events`、`GET /api/ext/envs/caps`；`POST /api/ext/envs/register`、`POST /api/ext/envs/<id>/action`。只存身份、标签、能力与状态（`server/runtime.db`），不存页面内容与凭据。测试：`python tests/test_v033_runtime.py`、`python tests/test_v035_reliability.py`。规格见 [specs/](specs/)（SPEC-001/002/003）。
+- **只读 IM 原语（v0.36.0 新增，SPEC-003 M3）**：`im_map`、`im_list`、`im_open`、`im_read`、`im_watch`（`POST /api/ext/im/watch` 经 `watch_set` 下发，不占任务槽）与 `im_sync`，由 JSON 规格驱动（内置 `extension/page_specs/im_demo.json`，也支持拉取中心覆盖规格并校验 `sha256`、上报 `caps.spec_versions`，版本不足返回 `E_SPEC_STALE`）。`im_map` 只返回计数不返回正文或输入值；`im_open`/`im_list` 恢复焦点与 `scrollTop`；**`im_send` 一律禁用**（`E_IM_SEND_DISABLED`），留待 M4。
+- **IM 可靠事件通道与买家隔离**：内容脚本直接把按 `event_id` 去重的事件写入 `chrome.storage.local.imEventOutbox`（不怕 SW 被回收），SW 批量 ≤50 条上传 `/api/ext/im/events` 并按 5s→60s 退避重试，重读 storage 后只删已 ack 的 ID。中心 `im_store.db` `INSERT OR IGNORE` 去重（`?since=` 游标对账，保留 30 天），摘要二次脱敏手机号/邮箱/身份证并限长 60 字；事实卡强制带 `source_event_id`，`im/context` 按 `(env_id, peer_key)` 严格隔离。`queue_hint`/`queue_cancel` 现在会立即唤醒长轮询（不再空等 20s）。测试：`python tests/test_v036_im.py --no-browser`（去掉参数跑真 Chrome 全链路）。规格见 [specs/SPEC-003](specs/SPEC-003-im-event-protocol.md)。
+
+
 ### 🔌 API Sense Replay 接口重放（第 18 个工具 `browser_api`）
 - 自动记录页面自己发出的只读 XHR/fetch 模板，剔除 `Cookie`、`Authorization`、`sign`、`token` 请求头与敏感参数。
 - 替换 `page` / `pageSize` 参数按 300–3000ms 间隔重放 1–10 页，遇 `401/403`、登录跳转或非 JSON 立即熔断；响应自动脱敏。

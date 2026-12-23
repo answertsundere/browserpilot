@@ -762,6 +762,14 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
         <tbody id="step-body"><tr><td colspan="7" style="padding:10px">暂无步骤</td></tr></tbody>
       </table></div>
     </div>
+    <div class="card" style="padding:14px;margin-bottom:14px">
+      <b style="font-size:14px">💬 IM 事件流（只读摘要，v0.36.0）<span id="im-count" class="sub" style="margin-left:6px"></span></b>
+      <div class="sub" style="margin-top:2px">SPEC-003：中心只收 ≤60 字脱敏摘要（手机号/邮箱/证件号已抹除），不收消息正文；正文只留在运营浏览器与当前会话上下文内。</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:8px">
+        <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.3)"><th style="padding:6px">时间</th><th style="padding:6px">环境</th><th style="padding:6px">规格</th><th style="padding:6px">会话</th><th style="padding:6px">类型</th><th style="padding:6px">摘要</th></tr></thead>
+        <tbody id="im-body"><tr><td colspan="6" style="padding:10px">暂无 IM 事件</td></tr></tbody>
+      </table></div>
+    </div>
     <div class="card" style="padding:14px">
       <b style="font-size:14px">🕒 最近环境事件</b>
       <div id="env-events" style="font-size:12px;line-height:1.8;margin:8px 0;color:var(--sub,#64748b)"></div>
@@ -850,6 +858,20 @@ async function loadEnvs(){{
   const el = $('#env-events');
   const evs = (ev && ev.events) || [];
   el.innerHTML = evs.length ? evs.slice(0,40).map(x=>new Date(x.ts*1000).toLocaleTimeString()+' · '+esc(x.env_id)+' · <b>'+esc(x.kind)+'</b> '+esc(JSON.stringify(x.detail||{{}}).slice(0,120))).join('<br>') : '暂无事件';
+  try {{
+    // v0.36.0 SPEC-003：只读 IM 事件摘要（中心只存 ≤60 字脱敏 summary；旧中心无该路由时静默显示「未启用」）
+    const ie = await jget('/api/ext/im/events?limit=20').catch(()=>null);
+    const ib = $('#im-body'); const ic = $('#im-count');
+    const ievs = (ie && ie.ok && Array.isArray(ie.events)) ? ie.events : null;
+    if(ic) ic.textContent = ievs ? ('· '+ievs.length+' 条') : '· 中心未启用';
+    if(ib){{
+      if(!ievs || !ievs.length){{ ib.innerHTML = '<tr><td colspan="6" style="padding:10px">暂无 IM 事件</td></tr>'; }}
+      else ib.innerHTML = ievs.slice(0,20).map(x=>'<tr><td style="padding:6px">'+new Date(((x.observed_at||x.ts||0))*1000).toLocaleTimeString()+'</td>'+
+        '<td style="padding:6px">'+esc(x.env_id||'')+'</td><td style="padding:6px">'+esc(x.spec_id||'')+'</td>'+
+        '<td style="padding:6px;font-family:ui-monospace,monospace">'+esc(String(x.peer_key||'').slice(0,16))+'</td>'+
+        '<td style="padding:6px"><span class="tag">'+esc(x.kind||'')+'</span></td><td style="padding:6px">'+esc(x.summary||'')+'</td></tr>').join('');
+    }}
+  }} catch(_){{}}
 }}
 function envSelAll(on){{ document.querySelectorAll('.env-sel').forEach(c=>c.checked=on); }}
 async function envActSelected(){{

@@ -3,6 +3,7 @@
 "use strict";
 importScripts("runtime_config.js");
 try { importScripts("cdp_input.js", "net_guard.js", "component_flywheel.js", "runtime_agent.js"); } catch (_) {}
+try { importScripts("im_engine.js"); } catch (_) {}   // v0.36.0 SPEC-003 只读 IM 引擎（SW 侧只用 IMShared.sha256Hex；页面侧由 _imBrowserOp 注入）
 const RUNTIME_CFG = self.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false, extraScripts: [], aiGroupTitle: "BrowserPilot", pageSpecs: ["baidu_search.json"] };
 if (Array.isArray(RUNTIME_CFG.extraScripts)) {
   for (const _sc of RUNTIME_CFG.extraScripts) {
@@ -944,7 +945,8 @@ const _tabToStrikes = {};   // v0.34.1 loading 页面首次注入超时记一次
 function _markTabBad(tabId, ms) { const id = Number(tabId) || 0; if (id) _tabBadUntil[id] = Date.now() + (ms || 12000); }
 function _tabIsBad(tabId) { const id = Number(tabId) || 0; return !!(id && (_tabBadUntil[id] || 0) > Date.now()); }
 function _clearTabBad(tabId) { const id = Number(tabId) || 0; if (id) delete _tabBadUntil[id]; }
-const _PAGEJS_OPS = { click: 1, type: 1, key: 1, hover: 1, drag: 1, snapshot: 1, extract: 1, eval: 1, scroll: 1, patch: 1, vision: 1, replay_step: 1, mine_components: 1 };
+const _PAGEJS_OPS = { click: 1, type: 1, key: 1, hover: 1, drag: 1, snapshot: 1, extract: 1, eval: 1, scroll: 1, patch: 1, vision: 1, replay_step: 1, mine_components: 1,
+  im_map: 1, im_list: 1, im_open: 1, im_read: 1 };   // v0.36.0：只读 IM 原语同样走页面引擎，卡死页同规则短路
 async function _execScript(spec, timeoutMs, code, noBadMark) {
   const codeStr = code || "inject_timeout";
   const tid = (spec && spec.target && spec.target.tabId) ? Number(spec.target.tabId) : 0;
@@ -1530,7 +1532,7 @@ async function browserOp(op, a) {
   // v0.33.0：每个动作前刷新一次后台/前台模式（缓存 1s 内复用），Options 切换后下一个动作立即生效
   try { await _envModeNow(); } catch (_) {}
   // v0.31.0 硬风控冷却预检：冷却期内拦截一切写入/动作/接口重放，仅放行只读感知与标签管理
-  if (["open", "tabs", "snapshot", "extract", "wait", "scroll", "vision", "close"].indexOf(op) < 0) {
+  if (["open", "tabs", "snapshot", "extract", "wait", "scroll", "vision", "close", "im_map", "im_list", "im_open", "im_read", "im_sync"].indexOf(op) < 0) {
     if (!(op === "api" && String(a.action || "") === "list")) {
       try {
         const tid = a.tab_id || await activeTabId();
@@ -2540,10 +2542,263 @@ async function _browserOp(op, a) {
       if (typeof ComponentFlywheel === "undefined") return { ok: false, error: "flywheel_unavailable" };
       return await ComponentFlywheel.pullBundle(true);
     }
+    // v0.36.0 SPEC-003 只读 IM 原语（M3）：im_map/im_list/im_open/im_read 走页面引擎；im_sync 走 SW 直连对账；im_send 一律拒绝（M4）
+    case "im_map": case "im_list": case "im_open": case "im_read": {
+      return await _imBrowserOp(op, a);
+    }
+    case "im_sync": {
+      return await _imSyncOp(a);
+    }
+    case "im_send": {
+      return { ok: false, error: "E_IM_SEND_DISABLED", code: "E_IM_SEND_DISABLED", message: "SPEC-003 M4 前扩展不执行任何 IM 写操作" };
+    }
     default:
       return { ok: false, error: "unknown op: " + op };
   }
 }
+
+// ---------------------------------------------------------------- 只读 IM（v0.36.0，SPEC-003 M3）
+// 原语 im_map / im_list / im_open / im_read 在页面 ISOLATED 世界由 im_engine.js 按规格执行（规格驱动，不硬编码平台选择器）；
+// im_sync 由 SW 直连中心按 cursor 对账；im_send 在 M4（v0.37.0）前一律拒绝（E_IM_SEND_DISABLED）。
+// 事件通道：内容脚本写 chrome.storage.local.imEventOutbox（event_id 去重的对象表）→ _imFlushEvents 批量 POST /api/ext/im/events → 中心 ack → 只删已确认。
+// 订阅通道：中心 jobs/next 的 watch_set[{op,spec,peers,kinds}] → _applyWatchSet 写 storage.imWatch（含完整 spec）并保证内容脚本已注入。
+let _imSpecCache = null, _imSpecsAt = 0, _imSpecsP = null;
+let _imFlushP = null, _imNextAt = 0, _imBackMs = 5000, _imDebounceT = null, _imStats = { batches_ok: 0, batches_fail: 0, acked: 0 };
+function _imSha256(s) { try { return (typeof IMShared !== "undefined" && IMShared.sha256Hex) ? IMShared.sha256Hex(String(s)) : ""; } catch (_) { return ""; } }
+async function _refreshImSpecVersions(specs) {
+  const v = {};
+  for (const s of (specs || [])) v[s.id] = Number(s.version) || 1;
+  try {
+    const cur = (await chrome.storage.local.get({ imSpecVersions: {} })).imSpecVersions || {};
+    if (JSON.stringify(cur) !== JSON.stringify(v)) await chrome.storage.local.set({ imSpecVersions: v });   // runtime_agent 监听该键 → 自动重注册带上新 spec_versions
+  } catch (_) {}
+  return v;
+}
+async function _imSpecs(force) {
+  if (!force && _imSpecCache && Date.now() - _imSpecsAt < 60000) return _imSpecCache;
+  if (_imSpecsP) return _imSpecsP;
+  _imSpecsP = (async () => {
+    const out = [], seen = {};
+    // 远端规格优先（中心规格表是版本权威，DB 覆盖同 id 内置）；只收 sha256 自校验通过的（_imPullRemoteSpecs 已过滤）
+    try {
+      const st = await chrome.storage.local.get({ imSpecsRemote: [] });
+      for (const s of (Array.isArray(st.imSpecsRemote) ? st.imSpecsRemote : [])) if (s && s.id && s.kind === "im" && !seen[s.id]) { out.push(s); seen[s.id] = 1; }
+    } catch (_) {}
+    // 内置规格（随包发布，离线可用）
+    try {
+      const r = await fetch(chrome.runtime.getURL("page_specs/im_demo.json"));
+      if (r.ok) { const s = await r.json(); if (s && s.id && s.kind === "im" && !seen[s.id]) { out.push(s); seen[s.id] = 1; } }
+    } catch (_) {}
+    _imSpecCache = out; _imSpecsAt = Date.now();
+    await _refreshImSpecVersions(out);
+    return out;
+  })().finally(() => { _imSpecsP = null; });
+  return _imSpecsP;
+}
+async function _imPullRemoteSpecs() {
+  const r = await dashFetch("/api/ext/im/specs");
+  if (r.status !== 200 || !r.data || !r.data.ok || !Array.isArray(r.data.specs)) return { ok: false, status: r.status, error: (r.data && r.data.error) || r.error || ("http_" + r.status) };
+  const keep = [];
+  for (const rec of r.data.specs) {
+    if (!rec || !rec.id || typeof rec.spec_json !== "string") continue;
+    let ok256 = false;
+    try { const h = _imSha256(rec.spec_json); ok256 = !!h && h === String(rec.sha256 || ""); } catch (_) {}
+    if (!ok256) continue;   // 校验失败：不收，不覆盖内置
+    try { const sp = JSON.parse(rec.spec_json); if (sp && sp.id === rec.id && sp.kind === "im") keep.push(sp); } catch (_) {}
+  }
+  try { await chrome.storage.local.set({ imSpecsRemote: keep }); } catch (_) {}
+  _imSpecCache = null; _imSpecsAt = 0;
+  await _imSpecs(true);
+  return { ok: true, count: keep.length };
+}
+async function _resolveImSpec(specId, inlineSpec) {
+  let sp = (inlineSpec && inlineSpec.kind === "im" && String(inlineSpec.id || "") === String(specId || "")) ? inlineSpec : null;
+  if (!sp) {
+    let specs = await _imSpecs();
+    sp = specs.find((s) => s.id === String(specId || "")) || null;
+    if (!sp) { try { await _imPullRemoteSpecs(); } catch (_) {} specs = await _imSpecs(true); sp = specs.find((s) => s.id === String(specId || "")) || null; }
+  }
+  if (!sp) return { ok: false, error: "E_NO_SPEC", code: "E_NO_SPEC", spec_id: String(specId || ""), available: (await _imSpecs()).map((s) => s.id) };
+  const have = String(chrome.runtime.getManifest().version || "0"), need = String(sp.min_extension || "0");
+  let stale = false; try { stale = !!need && verCmp(need, have) > 0; } catch (_) {}
+  if (stale) return { ok: false, error: "E_SPEC_STALE", code: "E_SPEC_STALE", spec_id: sp.id, have, need, message: "规格 " + sp.id + " 需要扩展 ≥ " + need + "，当前 " + have };
+  return { ok: true, spec: sp };
+}
+function _imPageRun(op, p) {
+  try {
+    if (!window.__yhIM || typeof window.__yhIM.run !== "function") return { ok: false, error: "E_IM_ENGINE_MISSING", code: "E_IM_ENGINE_MISSING" };
+    return window.__yhIM.run(op, p);
+  } catch (e) { return { ok: false, error: String((e && e.message) || e), code: "im_page_error" }; }
+}
+async function _imBrowserOp(op, a) {
+  a = a || {};
+  const sid = String(a.spec_id || (a.spec && a.spec.id) || "");
+  const rs = await _resolveImSpec(sid, a.spec);
+  if (!rs.ok) return rs;
+  const spec = rs.spec;
+  const tabId = Number(a.tab_id || 0) || await activeTabId();
+  if (!tabId) return { ok: false, error: "no_tab", code: "no_tab" };
+  let tab = null; try { tab = await chrome.tabs.get(tabId); } catch (_) {}
+  if (!tab) return { ok: false, error: "tab_gone", code: "tab_gone" };
+  if (!specMatches(spec, tab.url || "")) return { ok: false, error: "E_FRAME", code: "E_FRAME", message: "当前标签 URL 不匹配规格 " + spec.id, url: String(tab.url || "").slice(0, 200), spec_id: spec.id };
+  const st = await chrome.storage.local.get({ envId: "" });
+  const frameId = Number(a.frame_id || 0) || 0;
+  const payload = { spec, spec_id: spec.id, spec_version: spec.version, env_id: String(a.env_id || st.envId || ""), peer_key: String(a.peer_key || ""),
+    search: a.search == null ? "" : String(a.search), limit: Number(a.limit) || 0, before_ts: a.before_ts == null ? null : Number(a.before_ts),
+    tab_id: tabId, frame_id: frameId, timeout_ms: Number(a.timeout_ms) || 0, find_timeout_ms: Number(a.find_timeout_ms) || 0 };
+  const toMs = op === "im_list" ? 34000 : (op === "im_open" ? 16000 : 12000);
+  const target = frameId ? { tabId, frameIds: [frameId] } : { tabId };
+  // 不 followTab、不 pageFx、不派发可信输入、不读输入框值：IM 原语只读（SPEC-003 §4 V4）
+  try { await _execScript({ target, world: "ISOLATED", files: ["im_engine.js", "page_ops.js"] }, Math.max(_INJECT_TIMEOUT_MS, 6000), "inject_timeout", true); }
+  catch (e) { return { ok: false, error: (e && e.code) || "inject_failed", code: (e && e.code) || "inject_failed", retryable: true }; }
+  let r = null;
+  try {
+    const res = await _withTimeout(chrome.scripting.executeScript({ target, world: "ISOLATED", func: _imPageRun, args: [op, payload] }), toMs, "im_op_timeout");
+    r = res && res[0] ? res[0].result : null;
+  } catch (e) {
+    const c = String((e && e.code) || "im_op_failed");
+    return { ok: false, error: c, code: c, timeout_scope: "op", retryable: c === "im_op_timeout", spec_id: spec.id };
+  }
+  if (!r) return { ok: false, error: "E_IM_ENGINE_MISSING", code: "E_IM_ENGINE_MISSING" };
+  if (r && r.ok && Array.isArray(r.messages)) { try { r.messages = r.messages.map((m) => { const o = Object.assign({}, m); delete o.raw_hint; return o; }); } catch (_) {} }
+  if (r && typeof r === "object") { r.readonly = true; r.spec_id = spec.id; r.spec_version = spec.version; }
+  return r;
+}
+async function _imSyncOp(a) {
+  a = a || {};
+  const st = await chrome.storage.local.get({ envId: "", imSyncCursor: 0 });
+  const envId = String(a.env_id || st.envId || "");
+  if (!envId) return { ok: false, error: "env_unregistered", code: "env_unregistered" };
+  const since = (a.since != null && Number.isFinite(Number(a.since))) ? Number(a.since) : Number(st.imSyncCursor || 0);
+  const qs = "?env_id=" + encodeURIComponent(envId) + "&since=" + encodeURIComponent(since) + "&limit=" + encodeURIComponent(Math.min(500, Math.max(1, Number(a.limit) || 200))) + (a.peer_key ? "&peer_key=" + encodeURIComponent(a.peer_key) : "");
+  const r = await dashFetch("/api/ext/im/events" + qs);
+  if (r.status !== 200 || !r.data || !r.data.ok) return { ok: false, error: (r.data && r.data.error) || r.error || ("http_" + r.status), code: (r.data && r.data.error) || ("http_" + r.status), status: r.status };
+  const cur = Number(r.data.cursor || since);
+  try { await chrome.storage.local.set({ imSyncCursor: cur }); } catch (_) {}
+  const events = Array.isArray(r.data.events) ? r.data.events : [];
+  // 本地 outbox 对账：中心已有的 event_id 不再留在 outbox（防重复回放）
+  try {
+    if (events.length) {
+      const ob = Object.assign({}, (await chrome.storage.local.get({ imEventOutbox: {} })).imEventOutbox || {});
+      let ch = false;
+      for (const ev of events) if (ev && ev.event_id && ob[ev.event_id]) { delete ob[ev.event_id]; ch = true; }
+      if (ch) await chrome.storage.local.set({ imEventOutbox: ob });
+    }
+  } catch (_) {}
+  return { ok: true, readonly: true, env_id: envId, since, cursor: cur, has_more: !!r.data.has_more, count: events.length,
+    env_total: r.data.env_total, env_distinct: r.data.env_distinct,
+    events: events.map((e) => ({ event_id: e.event_id, spec_id: e.spec_id || "", peer_key: e.peer_key, kind: e.kind, message_id: e.message_id || "", ts: e.ts, summary: e.summary || "" })) };
+}
+async function _imEnsureWatchScripts(specs) {
+  // 动态注册内容脚本（全 http(s) 页注入 im_engine.js，引擎按 imWatch 订阅 + urlPattern 决定是否激活，未命中即惰性返回）；
+  // 并对已打开且 URL 命中的标签立即补注入（__yhIM_STATE 守卫保证幂等，不重建 observer）。
+  const out = { ok: true, registered: false, injected: 0 };
+  const pats = [];
+  for (const s of (specs || [])) { try { pats.push(new RegExp(String(s.urlPattern || ""), "i")); } catch (_) {} }
+  try {
+    if (typeof chrome.scripting.registerContentScripts === "function") {
+      const spec = { id: "bp-im-watch", matches: ["http://*/*", "https://*/*"], js: ["im_engine.js"], runAt: "document_idle", allFrames: false, persistAcrossSessions: true };
+      const ex = await chrome.scripting.getRegisteredContentScripts({ ids: ["bp-im-watch"] });
+      if (ex && ex.length) await chrome.scripting.updateContentScripts([spec]); else await chrome.scripting.registerContentScripts([spec]);
+      out.registered = true;
+    }
+  } catch (e) { out.ok = false; out.error = String((e && e.message) || e); }
+  try {
+    const tabs = await chrome.tabs.query({});
+    for (const t of tabs) {
+      if (!t || !t.id || !/^https?:/i.test(String(t.url || ""))) continue;
+      if (!pats.some((re) => re.test(String(t.url)))) continue;
+      try { await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["im_engine.js"] }); out.injected++; } catch (_) {}
+    }
+  } catch (_) {}
+  return out;
+}
+async function _applyWatchSet(list) {
+  if (!Array.isArray(list) || !list.length) return { ok: true, applied: 0 };
+  const specs = await _imSpecs();
+  let cur = Object.assign({}, (await chrome.storage.local.get({ imWatch: {} })).imWatch || {});
+  let n = 0;
+  for (const w of list) {
+    if (!w || typeof w !== "object") continue;
+    const sid = String(w.spec || w.spec_id || "");
+    const op = String(w.op || "set");
+    if (op === "clear") { if (sid) delete cur[sid]; else cur = {}; n++; continue; }
+    if (op !== "set") continue;
+    const spec = specs.find((s) => s.id === sid) || (w.spec && typeof w.spec === "object" && w.spec.kind === "im" ? w.spec : null) || (cur[sid] && cur[sid].spec) || null;
+    if (!spec) continue;
+    cur[sid] = { spec_id: sid, spec, peers: (Array.isArray(w.peers) ? w.peers : (w.peers === "*" ? "*" : [])), kinds: (Array.isArray(w.kinds) && w.kinds.length ? w.kinds : ["msg_in", "msg_out", "unread", "system"]), updated: Math.floor(Date.now() / 1000) };
+    n++;
+  }
+  await chrome.storage.local.set({ imWatch: cur });
+  await _imEnsureWatchScripts(specs);
+  return { ok: true, applied: n, watching: Object.keys(cur) };
+}
+async function _restoreImWatchOnBoot() {
+  // SW 任意唤醒：按 storage.imWatch 的订阅重建内容脚本注册（注册表可能随浏览器重启丢失），并对已开命中标签补注入
+  try {
+    const st = await chrome.storage.local.get({ imWatch: {} });
+    const w = st.imWatch || {};
+    const ids = Object.keys(w);
+    if (!ids.length) return { ok: true, restored: 0 };
+    const specs = await _imSpecs();
+    await _imEnsureWatchScripts(specs.filter((s) => ids.indexOf(s.id) >= 0));
+    return { ok: true, restored: ids.length };
+  } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+}
+async function _imSpecInit() { try { await _imSpecs(true); } catch (_) {} try { await _imPullRemoteSpecs(); } catch (_) {} return { ok: true }; }
+function _imScheduleFlush(delayMs) {
+  if (_imDebounceT) return;
+  _imDebounceT = setTimeout(async () => { _imDebounceT = null; try { await _imFlushEvents(); } catch (_) {} }, Math.max(0, Number(delayMs) || 200));
+}
+async function _imFlushEvents(force) {
+  if (!force && Date.now() < _imNextAt) return { ok: true, skipped: "backoff", next_in_ms: _imNextAt - Date.now() };
+  if (_imFlushP) return _imFlushP;
+  _imFlushP = (async () => {
+    let rounds = 0, acked = 0;
+    while (rounds < 10) {
+      rounds++;
+      const st = await chrome.storage.local.get({ imEventOutbox: {}, envId: "", envGen: 0 });
+      const ob = st.imEventOutbox && typeof st.imEventOutbox === "object" ? st.imEventOutbox : {};
+      const keys = Object.keys(ob);
+      const envId = String(st.envId || "");
+      if (!keys.length || !envId) return { ok: true, empty: true, acked };
+      keys.sort((x, y) => (Number((ob[x] || {}).observed_at) || 0) - (Number((ob[y] || {}).observed_at) || 0));
+      const batchKeys = keys.slice(0, 50);
+      const batch = batchKeys.map((k) => ob[k]);
+      const r = await dashFetch("/api/ext/im/events", { method: "POST", body: JSON.stringify({ env_id: envId, gen: Number(st.envGen) || 0, events: batch }), timeoutMs: 12000 });
+      // 成功判定只看 HTTP 200 + body.ok + ack 数组（绝不看 dashFetch 的 r.ok）
+      if (r.status === 200 && r.data && r.data.ok && Array.isArray(r.data.ack)) {
+        // 重读 storage 再删：避免上传期间内容脚本新写入的事件被旧快照覆盖（竞态）；中心 200 即表示已看过本批全部事件，未 ack 的为校验拒绝项，同样移出 outbox
+        const st2 = await chrome.storage.local.get({ imEventOutbox: {} });
+        const ob2 = Object.assign({}, (st2.imEventOutbox && typeof st2.imEventOutbox === "object") ? st2.imEventOutbox : {});
+        for (const k of batchKeys) delete ob2[k];
+        for (const id of r.data.ack) delete ob2[id];
+        await chrome.storage.local.set({ imEventOutbox: ob2 });
+        acked += r.data.ack.length;
+        _imStats.batches_ok++; _imStats.acked += r.data.ack.length;
+        _imBackMs = 5000; _imNextAt = 0;
+        if (!Object.keys(ob2).length) return { ok: true, acked, cursor: r.data.cursor, env_total: r.data.env_total, env_distinct: r.data.env_distinct };
+        continue;
+      }
+      // 失败/超时：outbox 原样保留，指数退避 5s→10s→20s→40s→60s；409 代际过期不偷 generation（等 relayLoop 重新注册）
+      _imStats.batches_fail++;
+      const err = String((r.data && r.data.error) || r.error || ("http_" + r.status));
+      _imNextAt = Date.now() + (err === "E_STALE_GENERATION" ? Math.max(30000, _imBackMs) : _imBackMs);
+      _imBackMs = Math.min(60000, _imBackMs * 2);
+      try { relayLog("im events flush fail " + r.status + " " + err.slice(0, 60) + " retry_in " + Math.round((_imNextAt - Date.now()) / 1000) + "s pending " + keys.length); } catch (_) {}
+      return { ok: false, error: err, status: r.status, pending: keys.length, retry_in_ms: _imNextAt - Date.now() };
+    }
+    return { ok: true, acked, partial: true };
+  })().finally(() => { _imFlushP = null; });
+  return _imFlushP;
+}
+try {
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area !== "local" || !ch || !ch.imEventOutbox) return;
+    const nv = ch.imEventOutbox.newValue;
+    if (nv && typeof nv === "object" && Object.keys(nv).length) _imScheduleFlush(200);   // V2：新事件 ≤2s 到中心
+  });
+} catch (_) {}
 
 // ---------------------------------------------------------------- 任务执行
 // v0.33.0：中心取消 → 下一原子步前停手（SPEC-002 §3）。取消指令由 jobs/next 的 cancels 字段送达。
@@ -2573,6 +2828,7 @@ function _watchCancelWhile(jobId, pollParams, trigger) {
             if (xid === String(jobId)) { try { trigger(); } catch (_) {} }
           }
         }
+        if (r.data && Array.isArray(r.data.watch_set) && r.data.watch_set.length) { try { await _applyWatchSet(r.data.watch_set); } catch (_) {} }   // v0.36.0：任务执行期间的订阅下发同样落地
       }
     } catch (_) {}
   })();
@@ -2595,6 +2851,8 @@ async function runJob(job) {
     if (_isBatchJob) return Math.min(44000, Math.max(18000, _nSteps * 5000));
     if (_opB === "open") return Math.min(23000, Math.max(15000, (Number(_req.timeout_ms) || 12000) + 5000));
     if (_opB === "wait") { const _wIn = Math.min(15000, Math.max(0, Number(_req.ms || _req.timeout_ms || 2000) || 2000)); return Math.max(12000, _wIn + 6000); }
+    if (_opB === "im_list") return 38000;   // v0.36.0：im_list 虚拟列表最多 80 页滚动 + 稳定等待，服务端 invoke 等待 35s
+    if (_opB.indexOf("im_") === 0) return 20000;
     return 16000;
   })();
   // v0.33.0：取消竞速——任务执行期间每 150ms 看一眼取消集合，命中即以 cancelled 结束（不打断已发生的 DOM 副作用，只是不再等结果）；_cancelDone 保证竞速结束后轮询循环退出，不泄漏
@@ -2778,6 +3036,7 @@ async function relayLoop() {
     if (Date.now() - (startRelayLoop._lastOb || 0) > 3000) {
       startRelayLoop._lastOb = Date.now();
       try { await _outboxFlush(); } catch (_) {}
+      try { _imFlushEvents().catch(() => {}); } catch (_) {}   // v0.36.0：IM 事件 outbox 节流补投（内部按退避窗口自我节流）
     }
     try { cid = await clientId(); } catch (_) { await sleep(1500); continue; }
     let wait = 3000;
@@ -2803,10 +3062,12 @@ async function relayLoop() {
         try { await RuntimeAgent.onRevoked(r.data); } catch (_) {}
         wait = 2000; continue;
       }
-      if (r.ok && r.data && Array.isArray(r.data.cancels) && r.data.cancels.length) {
+      // v0.36.0：控制轮询成功时 body 是 {"ok":false,"empty":true,...}（dashFetch 的 r.ok 跟随 body.ok），所以只看 HTTP 是否拿到 data，不看 r.ok（否则冷却/心跳期取消被吞）
+      if (r.data && Array.isArray(r.data.cancels) && r.data.cancels.length) {
         r.data.cancels.forEach((x) => _jobCancelSet(String((x && x.id) || x)));
         relayLog("cancel " + r.data.cancels.map((x) => String((x && x.id) || x)).join(","));
       }
+      if (r.data && Array.isArray(r.data.watch_set) && r.data.watch_set.length) { try { await _applyWatchSet(r.data.watch_set); } catch (_) {} }   // v0.36.0 SPEC-003 im_watch 订阅下发
       if (r.data && r.data.job) {
         const job = r.data.job;
         wait = 0;
@@ -3199,9 +3460,14 @@ chrome.runtime.onStartup.addListener(() => { ensureOffscreen().catch(() => {}); 
     }
   } catch (_) {}
 })();
-chrome.alarms.onAlarm.addListener((a) => { if (a.name === "keepalive") { ensureOffscreen().catch(() => {}); startRelayLoop(); } else if (a.name === "updateCheck") updateCheck(); });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === "keepalive") { ensureOffscreen().catch(() => {}); startRelayLoop(); } else if (a.name === "updateCheck") updateCheck(); else if (a.name === "im-event-flush") { _imFlushEvents().catch(() => {}); } });
 try { chrome.alarms.onAlarm.addListener((a) => { if (a && a.name === "bp-flywheel-hub-pull") ComponentFlywheel.pullBundle(false).catch(() => {}); }); } catch (_) {}
 _envLoadMode().catch(() => {});
+// v0.36.0 SPEC-003：IM 规格初始化 + 订阅恢复 + 事件 outbox 补投（SW 任何唤醒点都重入安全：单例 flush / 幂等注册 / __yhIM_STATE 守卫）
+try { chrome.alarms.create("im-event-flush", { periodInMinutes: 0.5 }); } catch (_) {}
+_imSpecInit().catch(() => {});
+_restoreImWatchOnBoot().catch(() => {});
+_imFlushEvents().catch(() => {});
 startRelayLoop();
 
 // ---------------------------------------------------------------- 自动更新

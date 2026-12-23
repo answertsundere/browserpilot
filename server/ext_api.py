@@ -31,7 +31,7 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.35.0"
+VERSION = "0.36.0"
 CFG_FILE = os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",
@@ -252,7 +252,7 @@ class _Jobs:
                 return False
         return self.late(jid, result)
 
-    def next(self, client_id, wait):
+    def next(self, client_id, wait, env_id=""):
         deadline = time.time() + max(0.0, min(float(wait or 0), 25.0))
         with self.lock:
             while True:
@@ -271,6 +271,12 @@ class _Jobs:
                     except Exception:
                         pass
                     return {"id": jid, "kind": j["kind"], "request": j["request"], "created": j["created"], "client_id": j["client_id"]}
+                if env_id:
+                    try:
+                        if _runtime_store.has_controls(env_id):
+                            return None
+                    except Exception:
+                        pass
                 left = deadline - time.time()
                 if left <= 0:
                     return None
@@ -419,6 +425,24 @@ try:
     _RUNTIME_RECOVERY = _runtime_store.recover_on_startup()   # v0.35.0 F2：重启后 pending→expired、delivered→unknown、inflight→unknown
 except Exception:
     _RUNTIME_RECOVERY = {}
+# v0.36.0 只读 IM 事件仓（SPEC-003 M3）：独立 SQLite 库，只存会话摘要/事实卡/事件游标，不存消息正文与凭据；im_send 在 M4 前中心侧同样拒绝。
+import im_store as _im_store
+_im_store.configure(os.environ.get("BP_IM_STORE_DB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "im_store.db"))
+_im_store.bind(jobs=JOBS, runtime_store=_runtime_store)
+
+
+def _wake_jobs_for_controls():
+    try:
+        with JOBS.lock:
+            JOBS.lock.notify_all()
+    except Exception:
+        pass
+
+
+try:
+    _runtime_store.register_control_hook(_wake_jobs_for_controls)
+except Exception:
+    pass
 
 
 # --------------------------------------------------------------------------
@@ -3616,6 +3640,8 @@ def handle_get(handler, p, qs):
         import sentinel as _sen_eng
         return _sen_eng.handle_get(handler, p, qs)
     q = lambda k, d=None: (qs.get(k, [d])[0] if qs.get(k) else d)  # noqa: E731
+    if p.startswith("/api/ext/im/"):
+        return _im_store.handle_get(handler, p, qs)   # v0.36.0 SPEC-003 只读 IM 事件仓（已过 origin guard）
     if p.startswith("/api/ext/envs") or p.startswith("/api/ext/steps"):
         return _runtime_store.handle_get(handler, p, qs)
     if p.startswith("/api/ext/components/"):
@@ -3695,7 +3721,7 @@ def handle_get(handler, p, qs):
                 if ctrl:
                     out.update(ctrl)
             return _send_json(handler, out)
-        job = JOBS.next(cid, float(q("wait", "20") or 20))
+        job = JOBS.next(cid, float(q("wait", "20") or 20), env_id=(env["env_id"] if (env is not None and not extra) else ""))
         out = {"ok": False, "empty": True} if not job else {"ok": True, "job": job}
         if env is not None and not extra:
             ctrl = _runtime_store.pop_controls(env["env_id"])
@@ -3874,6 +3900,8 @@ def handle_post(handler, p, body):
                                         "has_api_key": bool(str(CFG.get("ai_api_key") or "").strip())})
         except Exception as exc:
             return _send_json(handler, {"ok": False, "error": str(exc)[:200]}, code=400)
+    if p.startswith("/api/ext/im/"):
+        return _im_store.handle_post(handler, p, body)
     if p.startswith("/api/ext/envs") or p.startswith("/api/ext/steps"):
         return _runtime_store.handle_post(handler, p, body)
     if p.startswith("/api/ext/components/"):
@@ -4082,8 +4110,8 @@ def handle_post(handler, p, body):
         return _send_json(handler, res or {"ok": True})
     if p == "/api/ext/jobs/submit":
         # 看板/脚本主动派任务给某台运营浏览器（kind: site|browser）
-        if not str(body.get("client_id") or "").strip():
-            return _send_json(handler, {"ok": False, "error": "client_id 必填：必须指定目标浏览器，禁止广播任务"}, code=400)
+        if not str(body.get("client_id") or "").strip() and not (isinstance(body.get("target"), dict) and body.get("target")):   # v0.36.0：target.env_id/target.tags 也可指定目标（仍然禁止广播）
+            return _send_json(handler, {"ok": False, "error": "client_id 必填（或提供 target.env_id / target.tags）：必须指定目标浏览器，禁止广播任务"}, code=400)
         job = {"kind": body.get("kind"), "request": body.get("request") or {}}
         if job["kind"] not in ("site", "browser"):
             return _send_json(handler, {"ok": False, "error": "kind 只能是 site/browser"}, code=400)
@@ -4099,8 +4127,17 @@ def handle_post(handler, p, body):
             # v0.33.0：即使没写 target，按 client_id 命中已注册环境时同样过闸门（暂停/冷却/人工接管中禁止写操作）
             env = _runtime_store.env_by_client(cid_out)
         if env is not None:
-            gate_err = _runtime_store.gate(env, str((body.get("request") or {}).get("op") or job["kind"]), spec_id=body.get("spec_id"), spec_min_version=body.get("spec_min_version"))
+            _req0 = body.get("request") if isinstance(body.get("request"), dict) else {}
+            _op_im_guard = str(_req0.get("op") or "")
+            if _op_im_guard == "im_send":   # v0.36.0 SPEC-003：M4 前中心侧同样拒绝一切 im_send 派单（与 /api/ext/im/invoke 一致）
+                return _send_json(handler, {"ok": False, "error": "E_IM_SEND_DISABLED", "code": "E_IM_SEND_DISABLED", "message": "M3 仅开放只读 IM 原语；im_send 属于 M4（v0.37.0）"}, code=403)
+            _sid = body.get("spec_id") or _req0.get("spec_id") or None           # v0.36.0：IM 原语的 spec_id 允许写在 request 内
+            _smin = body.get("spec_min_version")
+            if _smin is None and _sid and str(_req0.get("op") or "").startswith("im_"):
+                _smin = _im_store.min_spec_version(str(_sid))                    # SPEC-003 V3：按中心规格表自动门禁（终端未拉取新规格 → E_SPEC_STALE）
+            gate_err = _runtime_store.gate(env, str(_req0.get("op") or job["kind"]), spec_id=_sid, spec_min_version=_smin)
             if gate_err:
+                gate_err.setdefault("code", gate_err.get("error"))
                 return _send_json(handler, gate_err, code=409)
         if not cid_out:
             return _send_json(handler, {"ok": False, "error": "client_id 必填（或提供 target.env_id / target.tags）"}, code=400)
@@ -4110,6 +4147,14 @@ def handle_post(handler, p, body):
         dk = str(body.get("dedupe") or "").strip()[:120]
         env_id = str(env.get("env_id") if env is not None else "") or ""
         key = _runtime_store.idem_key(env_id, body.get("account_id") or env_id, req.get("op") or job["kind"], body.get("peer_id"), dk) if dk else None
+        if _sid and str(req.get("op") or "") in _im_store.READ_OPS and job.get("request") is req and not isinstance(req.get("spec"), dict):   # v0.36.0：中心规格权威随任务下发，终端用被门禁过的规格执行（与 /api/ext/im/invoke 一致）
+            try:
+                _rec = _im_store.get_spec_record(str(_sid))
+                if _rec is not None:
+                    req["spec"] = _rec["spec"]
+                    req["spec_version"] = _rec["version"]
+            except Exception:
+                pass
         j, replay = JOBS.create_ex(cid_out, job, dedupe=dk or None, idem=key, env_id=env_id, task_id=str(body.get("task_id") or "")[:64])
         if replay is not None:
             if replay.get("replayed"):

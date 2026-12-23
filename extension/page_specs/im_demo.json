@@ -1,0 +1,80 @@
+{
+  "id": "im_demo",
+  "label": "Demo Web IM (generic spec-driven adapter)",
+  "kind": "im",
+  "version": 1,
+  "min_version": 1,
+  "min_extension": "0.36.0",
+  "urlPattern": "127\\.0\\.0\\.1|localhost",
+  "list": {
+    "item": ".conv-item",
+    "peerKey": {
+      "strategy": "attr",
+      "attr": "data-peer",
+      "adapter": null
+    },
+    "name": ".conv-name",
+    "unread": ".unread",
+    "last": ".last-msg",
+    "pinned": ".is-pinned",
+    "virtualized": true,
+    "scroll": {
+      "container": ".conv-list",
+      "step": 600,
+      "stableMs": 80,
+      "maxPages": 80
+    }
+  },
+  "thread": {
+    "bubble": ".msg",
+    "fromMe": "self:.mine",
+    "text": ".msg-text",
+    "peer": {
+      "selector": ".thread-head",
+      "attr": "data-peer"
+    },
+    "messageId": {
+      "strategy": "attr",
+      "attr": "data-id",
+      "fallback": "ordinal_hash"
+    },
+    "ts": {
+      "attr": "data-ts"
+    },
+    "stableMs": 250,
+    "loadMore": "scroll:top",
+    "image": ".msg-img",
+    "file": ".msg-file",
+    "system": ".msg-sys"
+  },
+  "input": {
+    "selector": "#composer",
+    "mode": "contenteditable",
+    "send": "enter",
+    "confirm": {
+      "strategy": "last_outgoing_contains",
+      "stableMs": 800
+    }
+  },
+  "watch": {
+    "target": ".conv-list, .thread-box, .thread-head",
+    "mutation": "childList",
+    "pollMs": 1200
+  },
+  "limits": {
+    "minSendGapMs": 8000,
+    "maxMsgLen": 500,
+    "burstMergeMs": 15000,
+    "dailyMaxPerPeer": 40
+  },
+  "privacy": {
+    "forbidSelectors": [
+      "input[type=password]"
+    ],
+    "redact": [
+      "phone",
+      "email",
+      "idcard"
+    ]
+  }
+}
