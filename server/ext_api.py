@@ -31,7 +31,7 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.34.0"
+VERSION = "0.35.0"
 CFG_FILE = os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",
@@ -124,20 +124,57 @@ class _Jobs:
         self.lock = threading.Condition()
         self.jobs = {}       # id -> dict(request, event, result, created, client_id, status)
         self.queue = []      # 待领取 id
-        self._dedupe = {}    # v0.33.0: dedupe_key -> jid
+        self._dedupe = {}    # v0.33.0: dedupe_key -> jid（进程内快路径；跨重启以 runtime.db.idempotency 账本为准）
 
     def create(self, client_id, job, dedupe=None):
+        return self.create_ex(client_id, job, dedupe=dedupe)[0]
+
+    def create_ex(self, client_id, job, dedupe=None, idem=None, env_id="", task_id=""):
+        """v0.35.0（SPEC-002 §2/§3.2）→ (job|None, replay|None)
+        replay None                                      → 新建任务
+        replay {replayed: True, first_result, job_id}     → 同幂等键首次已完成：返回首次结果，不再入队（I2）
+        replay {error: E_INFLIGHT, job_id}                → 首次仍在执行
+        replay {error: E_UNKNOWN, job_id}                 → 首次结果未知（中心重启/超时）：须先对账，不得重发（I3）
+        进程内 dedupe（无五元组）保持 0.33 语义：同键返回同一任务。锁序固定 jobs.lock → runtime_store 锁，不得反向嵌套。"""
         dk = str(dedupe or (job or {}).get("dedupe") or "").strip()[:120]
-        if dk:
-            with self.lock:
-                self._dedupe = {k: v for k, v in self._dedupe.items() if v in self.jobs}
-                prev = self._dedupe.get(dk)
-                if prev and prev in self.jobs:
-                    return self.jobs[prev]                # 同幂等键返回同一任务（SPEC-002 双闸第一闸）
-        jid = uuid.uuid4().hex[:12]
-        j = {"id": jid, "client_id": client_id, "created": time.time(), "status": "pending",
-             "kind": job["kind"], "request": job["request"], "event": threading.Event(), "result": None}
+        req = job.get("request") if isinstance(job.get("request"), dict) else {}
+        op = str(req.get("op") or "") if job.get("kind") == "browser" else str(job.get("kind") or "")
+        ih = ""
         with self.lock:
+            if idem is not None:
+                jid = uuid.uuid4().hex[:12]
+                row, created = _runtime_store.idem_begin(idem, jid)
+                if not created and row is not None:
+                    st = str(row.get("status") or "")
+                    if st in ("done", "failed"):
+                        try:
+                            first = json.loads(row.get("result_json") or "null")
+                        except Exception:
+                            first = None
+                        return None, {"replayed": True, "first_result": first, "job_id": row.get("job_id"), "idem_status": st,
+                                      "first_ok": bool(isinstance(first, dict) and first.get("ok"))}
+                    live = self.jobs.get(row.get("job_id"))
+                    if st == "inflight" and live is not None and live["status"] in ("pending", "delivered"):
+                        return None, {"error": "E_INFLIGHT", "job_id": row.get("job_id")}
+                    return None, {"error": "E_UNKNOWN", "job_id": row.get("job_id"),
+                                  "message": "同一幂等键的上一次执行结果未知（中心重启或超时），先用只读操作对账再决定是否重发"}
+                ih = _runtime_store.idem_sha(idem)
+            else:
+                if dk:
+                    self._dedupe = {k: v for k, v in self._dedupe.items() if v in self.jobs}
+                    prev = self._dedupe.get(dk)
+                    if prev and prev in self.jobs:
+                        return self.jobs[prev], None                # 同幂等键返回同一任务（SPEC-002 双闸第一闸）
+                jid = uuid.uuid4().hex[:12]
+            # 第二道闸（扩展侧，F8）：写操作把幂等哈希随请求下发，扩展在执行前再查一次 chrome.storage.local.idem
+            if idem is not None and _runtime_store.is_write_op(op):
+                try:
+                    req["idem"] = {"key": ih, "write": True}
+                except Exception:
+                    pass
+            j = {"id": jid, "client_id": client_id, "created": time.time(), "status": "pending",
+                  "kind": job["kind"], "request": job["request"], "event": threading.Event(), "result": None,
+                  "op": op, "idem": idem, "idem_hash": ih, "env_id": env_id or ""}
             self.jobs[jid] = j
             self.queue.append(jid)
             if dk:
@@ -146,7 +183,11 @@ class _Jobs:
                 for old in [k for k, v in self.jobs.items() if v["status"] != "pending" and time.time() - v["created"] > 3600][:200]:
                     self.jobs.pop(old, None)
             self.lock.notify_all()
-        return j
+        try:
+            _runtime_store.step_create(jid, env_id, client_id, job["kind"], op, dk, ih, task_id)
+        except Exception:
+            pass
+        return j, None
 
     def wait(self, jid, timeout):
         j = self.jobs.get(jid)
@@ -154,11 +195,36 @@ class _Jobs:
             return {"ok": False, "error": "unknown job"}
         j["event"].wait(timeout)
         with self.lock:
-            if j["status"] == "done":
+            if j["status"] == "done" or j["status"] == "done_late":
+                return j["result"]
+            if j["status"] == "cancelled":               # v0.35.0：未派发即取消的任务把取消回执直接给等待方（0.33 会误落成 timeout）
                 return j["result"]
             j["status"] = "timeout"
-            return {"ok": False, "error": "timeout", "code": "job_timeout", "timeout_scope": "job", "retryable": False,
-                    "message": "扩展 %d 秒内未回传任务结果（扩展中继队列繁忙或目标页脚本未及时返回，并非标签页被休眠）" % int(timeout)}
+        try:
+            _runtime_store.step_transition(jid, "unknown", reason="job_timeout")   # I3：超时 ≠ 失败
+        except Exception as _e:
+            sys.stderr.write("[runtime_store] timeout transition failed for %s: %r\n" % (jid, _e))
+        return {"ok": False, "error": "timeout", "code": "job_timeout", "timeout_scope": "job", "retryable": False,
+                "unknown": True, "error_code": "E_UNKNOWN", "task_id": jid, "step_id": jid, "step_status": "unknown",
+                "message": "结果未知，待对账：扩展 %d 秒内未回传任务结果（扩展中继队列繁忙或目标页脚本未及时返回，并非标签页被休眠）。"
+                           "若该操作有副作用，先用只读操作（snapshot/extract）核对结果，不要直接重发。" % int(timeout)}
+
+    def _finish(self, j, result, late_by_s=None, final_override=None):
+        """落账：confirmed（写操作成功）/ completed（只读成功）/ failed / cancelled；幂等行收尾；取消被忽略记账（F5）。"""
+        res = result if isinstance(result, dict) else {}
+        ok = bool(res.get("ok"))
+        cancelled = _result_is_cancelled(res)
+        write = _runtime_store.is_write_op(j.get("op"))
+        final = final_override or _step_final_for(res, write)
+        j["step_status"] = final
+        try:
+            _runtime_store.step_transition(j["id"], final, result=_res_for_step(res, final), late_by_s=late_by_s)
+            if j.get("cancel_requested") and ok and not cancelled and final_override != "cancelled":
+                _runtime_store.env_event(j.get("env_id"), "cancel_ignored", job_id=j["id"])
+            if j.get("idem") is not None:
+                _runtime_store.idem_finish(j["idem"], j["id"], res, ok)
+        except Exception as _e:
+            sys.stderr.write("[runtime_store] _finish ledger write failed for %s: %r\n" % (j.get("id"), _e))
 
     def complete(self, jid, result):
         if isinstance(result, dict):
@@ -171,15 +237,20 @@ class _Jobs:
             j = self.jobs.get(jid)
             if not j:
                 return False
-            if j["status"] in ("pending", "delivered"):   # next() 已把任务交给扩展时状态是 delivered，回传必须接受
+            if j["status"] == "timeout":
+                pass  # fall through outside lock to late() (SPEC-002 §3.2: complete() accepts late results after timeout)
+            elif j["status"] in ("pending", "delivered"):   # next() 已把任务交给扩展时状态是 delivered，回传必须接受
                 j["status"] = "done"
                 j["result"] = result
                 if jid in self.queue:
                     self.queue.remove(jid)
                 j["event"].set()
                 self.lock.notify_all()
+                self._finish(j, result)
                 return True
-            return False
+            else:
+                return False
+        return self.late(jid, result)
 
     def next(self, client_id, wait):
         deadline = time.time() + max(0.0, min(float(wait or 0), 25.0))
@@ -195,6 +266,10 @@ class _Jobs:
                         continue
                     j["status"] = "delivered"
                     self.queue.remove(jid)
+                    try:
+                        _runtime_store.step_transition(jid, "delivered")
+                    except Exception:
+                        pass
                     return {"id": jid, "kind": j["kind"], "request": j["request"], "created": j["created"], "client_id": j["client_id"]}
                 left = deadline - time.time()
                 if left <= 0:
@@ -202,35 +277,105 @@ class _Jobs:
                 self.lock.wait(left)
 
     def cancel(self, jid):
-        """v0.33.0：取消（SPEC-002）。pending 直接作废；delivered 置 cancel_requested，等扩展在下一个原子步前停手并回传 cancelled。"""
+        """v0.33.0/v0.35.0 取消（SPEC-002 §4）→ True | False | "ignored" | "unknown"
+        pending 直接作废；delivered 置 cancel_requested 等扩展在下一个原子步前停手；已完成 → "ignored"（记 cancel_ignored）；
+        中心重启后账本里是 unknown → "unknown"（取消已无法阻止任何事，等迟到结果或对账）。"""
         with self.lock:
             j = self.jobs.get(jid)
-            if not j:
+            if j is None:
+                st = _runtime_store.step_get(jid) or {}
+                s0 = st.get("status")
+                if s0 == "unknown":
+                    return "unknown"
+                if s0 == "cancelled":
+                    return True                     # 幂等取消：已取消的任务再次取消仍是已取消
+                if s0 in ("completed", "confirmed"):
+                    try:
+                        _runtime_store.env_event(st.get("env_id"), "cancel_ignored", job_id=jid, after_restart=True)
+                    except Exception:
+                        pass
+                    return "ignored"                # F5：重启后账本已确认完成，取消仍记 cancel_ignored
+                if s0 in ("failed", "expired"):
+                    return "ignored"
                 return False
             if j["status"] == "pending":
                 j["status"] = "cancelled"
                 if jid in self.queue:
                     self.queue.remove(jid)
-                j["result"] = {"ok": False, "error": "cancelled", "cancelled": True}
+                j["result"] = {"ok": False, "error": "cancelled", "cancelled": True, "code": "E_CANCELLED"}
                 j["event"].set()
                 self.lock.notify_all()
+                self._finish(j, j["result"])
                 return True
             if j["status"] == "delivered":
                 j["cancel_requested"] = True
+                try:
+                    _runtime_store.step_transition(jid, "cancel_requested", cancel_requested=True)
+                except Exception:
+                    pass
                 return True
+            if j["status"] in ("done", "done_late"):
+                try:
+                    _runtime_store.env_event(j.get("env_id"), "cancel_ignored", job_id=jid)
+                except Exception:
+                    pass
+                return "ignored"
+            if j["status"] == "cancelled":
+                return True
+            if j["status"] == "timeout":
+                return "unknown"                    # 已超时 = 结果未知（I3），不能假装取消成功
             return False
 
     def late(self, jid, result):
-        """v0.33.0：wait() 超时后才到的结果照样落盘为 done_late（SPEC-002 F3）；已请求取消的任务记 cancelled，不复活。"""
+        """超时后才到的结果照样落账（SPEC-002 F3）：内存里 timeout → done_late / cancelled；中心重启后内存无记录 → 账本 unknown 接受（F2）。"""
         with self.lock:
             j = self.jobs.get(jid)
-            if not j or j["status"] != "timeout":
+            if j is not None:
+                if j["status"] != "timeout":
+                    return False
+                _res0 = result if isinstance(result, dict) else {}
+                _ok0 = bool(_res0.get("ok"))
+                _write0 = _runtime_store.is_write_op(j.get("op"))
+                _fin0 = _step_final_for(_res0, _write0)
+                st = _runtime_store.step_get(jid) or {}
+                # 取消先于派发已生效（账本已是 cancelled）、只读任务已取消后迟到成功、或取消发生在只读执行期：维持 cancelled（无副作用可确认）；
+                # 写操作已派发且取消请求先于结果到达但扩展确认执行成功（SPEC §4 row5）→ done_late + step confirmed + cancel_ignored。
+                _keep_cancel = (
+                    _fin0 == "cancelled"
+                    or st.get("status") == "cancelled"
+                    or (j.get("cancel_requested") and not _write0 and _fin0 in ("completed", "failed"))
+                    or (j.get("cancel_requested") and not _ok0 and _fin0 == "failed")
+                )
+                if _keep_cancel:
+                    j["status"] = "cancelled"
+                else:
+                    j["status"] = "done_late"
+                j["result"] = result
+                base = float(st.get("updated") or st.get("created") or j["created"])
+                self._finish(j, result, late_by_s=max(0.0, time.time() - base),
+                             final_override=("cancelled" if _keep_cancel else None))
+                try:
+                    _runtime_store.env_event(j.get("env_id"), "late_result", job_id=jid,
+                                             ok=bool(isinstance(result, dict) and result.get("ok")), after_restart=False)
+                except Exception:
+                    pass
+                return True
+            st = _runtime_store.step_get(jid)
+            if not st or st.get("status") != "unknown":
                 return False
-            if j.get("cancel_requested") or _result_is_cancelled(result):
-                j["status"] = "cancelled"
-            else:
-                j["status"] = "done_late"
-            j["result"] = result
+            res = result if isinstance(result, dict) else {}
+            ok = bool(res.get("ok"))
+            write = _runtime_store.is_write_op(st.get("op"))
+            final = _step_final_for(res, write)
+            if st.get("cancel_requested") and not write and final in ("completed", "failed"):
+                final = "cancelled"
+            try:
+                _runtime_store.step_transition(jid, final, result=_res_for_step(res, final),
+                                               late_by_s=max(0.0, time.time() - float(st.get("updated") or st.get("created") or time.time())))
+                _runtime_store.idem_finish_by_job(jid, _res_for_step(res, final), ok and final in ("confirmed", "completed") and _runtime_store.receipt_state(res) not in ("unknown", "typed"))
+                _runtime_store.env_event(st.get("env_id"), "late_result", job_id=jid, ok=ok, after_restart=True)
+            except Exception:
+                pass
             return True
 
     def stats(self):
@@ -242,16 +387,38 @@ def _result_is_cancelled(result):
     return bool(isinstance(result, dict) and (result.get("cancelled") or result.get("error") in ("cancelled", "E_CANCELLED")))
 
 
+def _step_final_for(res, write):
+    """SPEC-002 §3.1/§4 step 终态计算（_finish 与 late() 共用）。"""
+    res = res if isinstance(res, dict) else {}
+    ok = bool(res.get("ok"))
+    rcpt = _runtime_store.receipt_state(res)
+    # 点击发送后、回读前取消：动作可能已发生 → step completed + receipt unknown（对账），绝不当作 failed 释放幂等键重发
+    if res.get("error") == "cancelled_after_send" or (_result_is_cancelled(res) and rcpt in ("unknown", "typed")):
+        return "completed"
+    return "cancelled" if _result_is_cancelled(res) else ("confirmed" if (ok and write) else ("completed" if ok else "failed"))
+
+
+def _res_for_step(res, final):
+    res = dict(res) if isinstance(res, dict) else {}
+    if final == "completed" and _runtime_store.receipt_state(res) is None and res.get("error") == "cancelled_after_send":
+        res["receipt"] = {"state": "unknown", "evidence": "cancel_after_send"}
+    return res
+
+
 JOBS = _Jobs()
 
 
 # v0.32.0 组件飞轮中心：独立 SQLite 库，只存组件结构指纹与验证结果，不存用户输入内容。
 import component_hub as _component_hub
-_component_hub.configure(os.path.join(os.path.dirname(os.path.abspath(__file__)), "component_flywheel.db"))
+_component_hub.configure(os.environ.get("BP_FLYWHEEL_DB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "component_flywheel.db"))
 
 # v0.33.0 环境注册表（SPEC-001）：独立 SQLite 库，只存身份/能力/标签/在线状态，不存页面内容与凭据。
 import runtime_store as _runtime_store
-_runtime_store.configure(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime.db"))
+_runtime_store.configure(os.environ.get("BP_RUNTIME_DB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime.db"))
+try:
+    _RUNTIME_RECOVERY = _runtime_store.recover_on_startup()   # v0.35.0 F2：重启后 pending→expired、delivered→unknown、inflight→unknown
+except Exception:
+    _RUNTIME_RECOVERY = {}
 
 
 # --------------------------------------------------------------------------
@@ -2143,13 +2310,13 @@ _TRANSIENT_RE = re.compile(r"not attached|evaluation failed|message port closed|
 
 
 def _is_timeout_like(rr):
-    if not isinstance(rr, dict):
+    if not isinstance(rr, dict) or rr.get("cancelled") or str(rr.get("error") or "").lower() in ("cancelled", "cancelled_after_send"):
         return False
     err = str(rr.get("error") or "").lower()
     code = str(rr.get("code") or "").lower()
     ts = str(rr.get("timeout_scope") or "").lower()
     msg = str(rr.get("message") or "")
-    return (ts in ("job", "inject", "tab_breaker", "sub_step") or code.endswith("timeout") or err in ("timeout", "job_exec_timeout", "inject_timeout", "browser_op_timeout", "job_hard_timeout", "tab_unresponsive", "step_timeout", "cancelled")
+    return (ts in ("job", "inject", "tab_breaker", "sub_step") or code.endswith("timeout") or err in ("timeout", "job_exec_timeout", "inject_timeout", "browser_op_timeout", "job_hard_timeout", "tab_unresponsive", "step_timeout")
             or "秒内没有回传" in msg or "秒内未回传" in msg)
 
 
@@ -2167,6 +2334,23 @@ def _friendly_relay_error(rr):
     if not isinstance(rr, dict) or rr.get("ok"):
         return rr
     err = str(rr.get("error") or "")
+    if err == "cancelled_after_send" or (err.startswith("cancel") and rr.get("receipt") == "unknown"):
+        rr = dict(rr)
+        rr["ok"] = False
+        rr["error"] = "cancelled_after_send"
+        rr["retryable"] = False
+        rr["receipt"] = "unknown"
+        rr["note_for_model"] = rr.get("note_for_model") or "该写操作在已点击发送后、回读结果前被取消：消息/动作可能已被平台接收（结果未知，待对账）。严禁直接重发，请先用只读方式核对页面/会话真实状态后再决定。"
+        return rr
+    if err == "cancelled" or rr.get("cancelled"):
+        rr = dict(rr)
+        rr["ok"] = False
+        rr["error"] = "cancelled"
+        rr["cancelled"] = True
+        rr["retryable"] = False
+        rr["message"] = rr.get("message") or "该浏览器操作已取消（用户停止、新指令接管或任务清理），不再等待其结果。"
+        rr["note_for_model"] = "该操作已被取消，严禁自动重发刚被取消的 click/type/key/open；若用户发了新指令请直接执行新指令，如需确认页面状态请先 browser_tabs 或 browser_snapshot 再决定下一步。"
+        return rr
     ts = str(rr.get("timeout_scope") or "")
     if ts == "condition" or (err == "timeout" and ts not in ("job", "tab_breaker", "sub_step", "inject")):
         rr = dict(rr)
@@ -2211,18 +2395,54 @@ def _redact_tool_args(obj):
 
 
 def _run_relay(client_id, job, emit, label):
-    j = JOBS.create(client_id, job)
+    # v0.35.0（SPEC-002 §2/§7）：五元组幂等键 + 账本；重复键返回首次结果（replayed）或 E_INFLIGHT / E_UNKNOWN；超时返回 E_UNKNOWN 待对账
+    try:
+        env = _runtime_store.env_by_client(client_id) if client_id else None
+    except Exception:
+        env = None
+    env_id = str((env or {}).get("env_id") or "")
+    req0 = job.get("request") if isinstance(job.get("request"), dict) else {}
+    dk = str(req0.get("dedupe") or "").strip()[:120]
+    idem = _runtime_store.idem_key(env_id, req0.get("account_id") or env_id, req0.get("op") or job.get("kind"), req0.get("peer_id"), dk) if dk else None
+    j, replay = JOBS.create_ex(client_id, job, dedupe=dk or None, idem=idem, env_id=env_id)
+    if replay is not None:
+        emit("job", {"job_id": replay.get("job_id"), "kind": job["kind"], "label": label, "replay": {k: v for k, v in replay.items() if k != "first_result"}})
+        if replay.get("replayed"):
+            first = replay.get("first_result") if isinstance(replay.get("first_result"), dict) else {}
+            out = dict(first)
+            out["ok"] = bool(first.get("ok"))
+            out["replayed"] = True
+            out["idem_status"] = replay.get("idem_status")
+            out["task_id"] = replay.get("job_id")
+            out.setdefault("message", "同幂等键重复请求：返回首次结果，未再次执行")
+            return out
+        return {"ok": False, "error": replay.get("error") or "E_INFLIGHT", "code": replay.get("error") or "E_INFLIGHT", "job_id": replay.get("job_id"),
+                "task_id": replay.get("job_id"), "retryable": False,
+                "message": replay.get("message") or "同一幂等键的任务仍在执行中，请等待其回传"}
     req_safe = _redact_tool_args(job.get("request") or {}) if isinstance(job.get("request"), dict) else {}
     emit("job", {"job_id": j["id"], "kind": job["kind"], "label": label, "request": req_safe})
     cfg_to = int(CFG.get("job_timeout") or 30)
     req = job.get("request") or {}
     is_batch = isinstance(req, dict) and req.get("op") in ("do", "batch")
     op0 = str(req.get("op") or "") if isinstance(req, dict) else ""
-    # v0.32.1 提速防卡：普通单步最多 22s、open/wait 最多 25s、批量 12~42s（与扩展端 runJob 16s/48s 超时配合，先由扩展熔断短路返回，极少走到服务端兜底）
-    cap = (max(12, min(42, (len(req.get("steps") or []) or 1) * 4500 // 1000)) if is_batch else (25 if op0 in ("wait", "open") else 22))
-    eff_to = max(10, min(cfg_to if cfg_to > 0 else cap, cap))
+    # v0.34.1 服务端 cap 与扩展 runJob 预算严格对齐：扩展预算恒小于 cap（至少留 4~6s 余量），保证扩展先回传结构化结果/超时，不再出现服务端 13s 提前放弃而扩展跑到 18s 的孤儿写操作
+    if is_batch:
+        cap = max(22, min(50, (len(req.get("steps") or []) or 1) * 6 + 4))
+    elif op0 in ("wait", "open"):
+        cap = 28
+    else:
+        cap = 22
+    eff_to = cap
     res = JOBS.wait(j["id"], eff_to)
-    return res or {"ok": False, "error": "no result"}
+    out = res or {"ok": False, "error": "browser_op_timeout", "code": "job_timeout", "timeout_scope": "job", "retryable": False,
+                  "unknown": True, "error_code": "E_UNKNOWN", "step_status": "unknown",
+                  "message": "结果未知，待对账：扩展未在限定时间内回传任务结果（已停止等待并释放对话；切勿原样重发刚执行过的点击/输入等写动作）。"}
+    if isinstance(out, dict):
+        out.setdefault("task_id", j["id"])
+        out.setdefault("step_id", j["id"])
+    return out
+
+
 
 
 def _post_site(res):
@@ -3396,7 +3616,7 @@ def handle_get(handler, p, qs):
         import sentinel as _sen_eng
         return _sen_eng.handle_get(handler, p, qs)
     q = lambda k, d=None: (qs.get(k, [d])[0] if qs.get(k) else d)  # noqa: E731
-    if p.startswith("/api/ext/envs"):
+    if p.startswith("/api/ext/envs") or p.startswith("/api/ext/steps"):
         return _runtime_store.handle_get(handler, p, qs)
     if p.startswith("/api/ext/components/"):
         return _component_hub.handle_get(handler, p, qs)
@@ -3574,9 +3794,10 @@ def handle_get(handler, p, qs):
         with JOBS.lock:
             j = JOBS.jobs.get(jid)
             snap = None if not j else {"id": jid, "status": j["status"], "kind": j["kind"], "request": j["request"], "created": j["created"], "result": j["result"], "cancel_requested": bool(j.get("cancel_requested"))}
-        if not snap:
+        step = _runtime_store.step_get(jid)        # v0.35.0：账本为准——中心重启后内存无记录也能查到 step 状态
+        if not snap and not step:
             return _send_json(handler, {"ok": False, "error": "unknown job"}, code=404)
-        return _send_json(handler, {"ok": True, "job": snap})
+        return _send_json(handler, {"ok": True, "job": snap, "step": step})
     return False
 
 
@@ -3653,7 +3874,7 @@ def handle_post(handler, p, body):
                                         "has_api_key": bool(str(CFG.get("ai_api_key") or "").strip())})
         except Exception as exc:
             return _send_json(handler, {"ok": False, "error": str(exc)[:200]}, code=400)
-    if p.startswith("/api/ext/envs"):
+    if p.startswith("/api/ext/envs") or p.startswith("/api/ext/steps"):
         return _runtime_store.handle_post(handler, p, body)
     if p.startswith("/api/ext/components/"):
         return _component_hub.handle_post(handler, p, body)
@@ -3664,29 +3885,56 @@ def handle_post(handler, p, body):
         import sentinel as _sen_eng
         return _sen_eng.handle_post(handler, p, body)
     if p.startswith("/api/ext/jobs/") and p.endswith("/cancel"):
-        # v0.33.0：取消任务（SPEC-002）。pending 立即作废；已投递的标记 cancel_requested，由扩展在下一个原子步前停手并回传 cancelled。
+        # v0.33.0/v0.35.0：取消任务（SPEC-002 §4）。pending 立即作废；已投递的标记 cancel_requested，由扩展在下一个原子步前停手并回传 cancelled；
+        # 已完成 → 409 E_CANCEL_IGNORED（记 cancel_ignored）；中心重启后的 unknown → 409 E_UNKNOWN。
         jid = p[len("/api/ext/jobs/"):-len("/cancel")]
-        ok = JOBS.cancel(jid)
-        if not ok:
-            return _send_json(handler, {"ok": False, "error": "job 不存在或已结束"}, code=404)
-        # 已投递的任务：把取消指令塞进该环境的下一次长轮询（扩展在下一原子步前停手并回传 cancelled）
-        with JOBS.lock:
-            _jc = JOBS.jobs.get(jid) or {}
-        _env_row = _runtime_store.env_by_client(_jc.get("client_id"))
-        if _env_row:
-            _runtime_store.queue_cancel(_env_row["env_id"], jid)
-        return _send_json(handler, {"ok": True, "job_id": jid, "status": "cancel_requested"})
+        r = JOBS.cancel(jid)
+        if r is True:
+            with JOBS.lock:
+                _jc = JOBS.jobs.get(jid) or {}
+            _env_row = _runtime_store.env_by_client(_jc.get("client_id"))
+            if _env_row and _jc.get("status") == "delivered":
+                _runtime_store.queue_cancel(_env_row["env_id"], jid)   # 已投递：取消指令塞进该环境的下一次轮询
+            return _send_json(handler, {"ok": True, "job_id": jid, "step_id": jid,
+                                        "status": _jc.get("step_status") or ("cancelled" if _jc.get("status") == "cancelled" else "cancel_requested")})
+        if r == "ignored":
+            with JOBS.lock:
+                _st = (JOBS.jobs.get(jid) or {}).get("status")
+            return _send_json(handler, {"ok": False, "error": "E_CANCEL_IGNORED", "job_id": jid, "status": _st,
+                                        "message": "任务已完成并落账，取消被忽略（平台已接收的动作无法撤回）"}, code=409)
+        if r == "unknown":
+            return _send_json(handler, {"ok": False, "error": "E_UNKNOWN", "job_id": jid, "status": "unknown",
+                                        "message": "任务结果未知（中心重启后账本无内存记录）：等待迟到结果或用只读操作对账"}, code=409)
+        return _send_json(handler, {"ok": False, "error": "job 不存在或已结束"}, code=404)
     if p.startswith("/api/ext/jobs/") and p.endswith("/result"):
         jid = p[len("/api/ext/jobs/"):-len("/result")]
         if not isinstance(body, dict):
             body = {"result": body}
+        # v0.35.0 F6：回传必须来自派发时的连接；旧连接 / 过期代数的结果拒收并记账（step → unknown，等对账）
+        with JOBS.lock:
+            _jr = JOBS.jobs.get(jid) or {}
+        _rcid = str(body.get("client_id") or _jr.get("client_id") or "")
+        _gen, _conn = body.get("gen"), body.get("conn")
+        if _rcid and (_gen not in (None, "") or _conn):
+            _st0 = _runtime_store.step_get(jid) or {}
+            _env_c, _cerr = _runtime_store.check_connection(_rcid, int(_gen) if str(_gen).lstrip("-").isdigit() else None, str(_conn) or None)
+            if _cerr:
+                if _st0.get("status") in ("pending", "delivered", "running", "cancel_requested"):
+                    _runtime_store.step_transition(jid, "unknown", reason="stale_connection_result")
+                return _send_json(handler, dict({"ok": False, "job_id": jid}, **_cerr), code=409)
+        _was_late = _jr.get("status") == "timeout" or (_runtime_store.step_get(jid) or {}).get("status") == "unknown"
         ok = JOBS.complete(jid, body)
+        late = False
         if not ok:
-            ok = JOBS.late(jid, body)             # v0.33.0：超时后迟到结果 → done_late / cancelled
+            late = ok = JOBS.late(jid, body)             # v0.33.0：超时后迟到结果 → done_late / cancelled；v0.35.0：中心重启后账本 unknown 也接受
         if not ok:
+            st = _runtime_store.step_get(jid)
+            if st and st.get("status") in _runtime_store.STEP_FINAL:
+                return _send_json(handler, {"ok": True, "duplicate": True, "job_id": jid, "status": st["status"]})   # 幂等回执：扩展可丢掉 outbox 条目
             return _send_json(handler, {"ok": False, "error": "job 不存在或已结束"}, code=404)
-        _runtime_store.note_job(None)
-        return _send_json(handler, {"ok": True})
+        st = _runtime_store.step_get(jid) or {}
+        _runtime_store.note_job(_jr.get("env_id") or st.get("env_id"))
+        return _send_json(handler, {"ok": True, "late": bool(late or _was_late), "job_id": jid, "status": st.get("status")})
     if p == "/api/ext/ai/chat":
         client_id = str(body.get("client_id") or "")[:64]
         sse = _SSE(handler)
@@ -3848,6 +4096,7 @@ def handle_post(handler, p, body):
                 return _send_json(handler, terr, code=400)
             cid_out = env["client_id"]
         elif cid_out:
+            # v0.33.0：即使没写 target，按 client_id 命中已注册环境时同样过闸门（暂停/冷却/人工接管中禁止写操作）
             env = _runtime_store.env_by_client(cid_out)
         if env is not None:
             gate_err = _runtime_store.gate(env, str((body.get("request") or {}).get("op") or job["kind"]), spec_id=body.get("spec_id"), spec_min_version=body.get("spec_min_version"))
@@ -3855,8 +4104,20 @@ def handle_post(handler, p, body):
                 return _send_json(handler, gate_err, code=409)
         if not cid_out:
             return _send_json(handler, {"ok": False, "error": "client_id 必填（或提供 target.env_id / target.tags）"}, code=400)
-        j = JOBS.create(cid_out, job, dedupe=body.get("dedupe"))
-        if target:
+        # v0.35.0（SPEC-002 §2）：dedupe + 五元组 (env_id, account_id, operation, peer_id, dedupe_key) 落 runtime.db.idempotency；
+        # 重复键 → replayed（首次结果）或 409 E_INFLIGHT / E_UNKNOWN；写操作的幂等哈希随请求下发，供扩展第二道闸（F8）。
+        req = job["request"] if isinstance(job["request"], dict) else {}
+        dk = str(body.get("dedupe") or "").strip()[:120]
+        env_id = str(env.get("env_id") if env is not None else "") or ""
+        key = _runtime_store.idem_key(env_id, body.get("account_id") or env_id, req.get("op") or job["kind"], body.get("peer_id"), dk) if dk else None
+        j, replay = JOBS.create_ex(cid_out, job, dedupe=dk or None, idem=key, env_id=env_id, task_id=str(body.get("task_id") or "")[:64])
+        if replay is not None:
+            if replay.get("replayed"):
+                return _send_json(handler, {"ok": True, "replayed": True, "first_ok": bool(replay.get("first_ok")), "job_id": replay.get("job_id"), "step_id": replay.get("job_id"),
+                                            "first_result": replay.get("first_result"), "idem_status": replay.get("idem_status"), "idem_key": _runtime_store.idem_sha(key) if key else ""})
+            return _send_json(handler, {"ok": False, "error": replay.get("error"), "code": replay.get("error"), "job_id": replay.get("job_id"),
+                                        "message": replay.get("message") or ""}, code=409)
+        if env is not None:
             _runtime_store.note_job(env["env_id"])
-        return _send_json(handler, {"ok": True, "job_id": j["id"], "status": j.get("status")})
+        return _send_json(handler, {"ok": True, "job_id": j["id"], "step_id": j["id"], "status": j.get("status"), "idem_key": j.get("idem_hash") or ""})
     return False

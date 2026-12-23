@@ -83,7 +83,7 @@ var RuntimeAgent = (function () {
       tools: TOOLS,
       spec_versions: { "SPEC-001": 1, "SPEC-002": 1 },
       background_capture: false,       // M1: no CDP background screenshot yet (stays honest until measured)
-      persistent_outbox: false,
+      persistent_outbox: true,     // resultOutbox in chrome.storage.local survives SW restart (v0.35.0 F1)
       transports: ["extension"],
       node_id: node
     };

@@ -1208,6 +1208,7 @@
           E.target.dispatchEvent(E.roundPos(new MouseEvent("click", Object.assign({}, E.o, { detail: detail || 1 }))));
         }
         const pressMs = Math.round(_yr(55, 115));
+        try { window.__yhLastActTs = Date.now(); } catch (_) {}
         fireDown(el, cx, cy);
         await _ysleep(pressMs);
         const upTarget = el.isConnected ? el : (document.elementFromPoint(cx, cy) || el);
@@ -1577,6 +1578,7 @@
         catch (_) { elTy.dispatchEvent(new Event("input", { bubbles: true })); }
       };
       const insertAtCursor = (ch) => {
+        try { window.__yhLastActTs = Date.now(); } catch (_) {}
         if (elTy.isContentEditable) {
           let okE = false;
           try { okE = document.execCommand("insertText", false, ch); } catch (_) {}
@@ -1645,6 +1647,7 @@
         await _ysleep(_yr(40, 90));
         const ko = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
         const kdEnter = new KeyboardEvent("keydown", ko);
+        try { window.__yhLastActTs = Date.now(); } catch (_) {}
         elTy.dispatchEvent(kdEnter);
         try { elTy.dispatchEvent(new KeyboardEvent("keypress", Object.assign({}, ko, { charCode: 13 }))); } catch (_) {}
         elTy.dispatchEvent(new KeyboardEvent("keyup", ko));
@@ -1953,6 +1956,7 @@
       }
       const evInit = Object.assign({ key: keyName, code, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true }, flags);
       const kd = new KeyboardEvent("keydown", evInit);
+      try { window.__yhLastActTs = Date.now(); } catch (_) {}
       target.dispatchEvent(kd);
       if (keyName === "Escape" && target !== document) { try { document.dispatchEvent(new KeyboardEvent("keydown", evInit)); } catch (_) {} }
       const pressMs = Math.round(_yr(25, 62));

@@ -738,6 +738,7 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
       <div class="card" style="padding:12px"><div class="sub">人工接管中</div><div style="font-size:22px;font-weight:700" id="env-kpi-human">0</div></div>
       <div class="card" style="padding:12px"><div class="sub">冷却中</div><div style="font-size:22px;font-weight:700" id="env-kpi-cooldown">0</div></div>
       <div class="card" style="padding:12px"><div class="sub">后台模式（不抢焦点）</div><div style="font-size:22px;font-weight:700" id="env-kpi-background">0</div></div>
+      <div class="card" style="padding:12px" title="超时/中心重启后结果未知的步骤；迟到结果会自动迁回 confirmed。超过 24h 仍未知 = 待人工对账"><div class="sub">待对账 unknown</div><div style="font-size:22px;font-weight:700" id="env-kpi-unknown">0</div></div>
     </div>
     <div class="card" style="padding:14px;margin-bottom:14px">
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px">
@@ -751,6 +752,14 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
       <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">
         <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.3)"><th style="padding:6px"><input type="checkbox" id="env-sel-all" onclick="envSelAll(this.checked)"></th><th style="padding:6px">环境</th><th style="padding:6px">备注名 / 标签</th><th style="padding:6px">状态</th><th style="padding:6px">模式</th><th style="padding:6px">代数</th><th style="padding:6px">版本 / 协议</th><th style="padding:6px">最近心跳</th><th style="padding:6px">累计任务</th></tr></thead>
         <tbody id="env-body"><tr><td colspan="9" style="padding:10px">暂无已注册环境（扩展 0.33.0+ 启动后自动注册）</td></tr></tbody>
+      </table></div>
+    </div>
+    <div class="card" style="padding:14px;margin-bottom:14px">
+      <b style="font-size:14px">📋 任务步骤账本（最近 20 条，v0.35.0）</b>
+      <div class="sub" style="margin-top:2px">pending → delivered → completed / confirmed（写）/ failed；超时 → unknown（迟到结果可迁回 confirmed，记 late_result）；中心重启后 pending → expired、delivered → unknown。取消：未派发 cancelled，已派发 cancel_requested，已完成则 cancel_ignored。</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:8px">
+        <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.3)"><th style="padding:6px">步骤</th><th style="padding:6px">环境</th><th style="padding:6px">op</th><th style="padding:6px">状态</th><th style="padding:6px">迟到</th><th style="padding:6px">结果</th><th style="padding:6px">更新</th></tr></thead>
+        <tbody id="step-body"><tr><td colspan="7" style="padding:10px">暂无步骤</td></tr></tbody>
       </table></div>
     </div>
     <div class="card" style="padding:14px">
@@ -803,6 +812,8 @@ async function loadEnvs(){{
   $('#env-kpi-human').textContent = envs.filter(e=>e.status==='human').length;
   $('#env-kpi-cooldown').textContent = envs.filter(e=>e.status==='cooldown').length;
   $('#env-kpi-background').textContent = envs.filter(e=>e.mode==='background').length;
+  const sm = await jget('/api/ext/steps/summary').catch(()=>({{summary:{{}}}}));
+  $('#env-kpi-unknown').textContent = ((sm && sm.summary) || {{}}).unknown || 0;
   const tb = $('#env-body');
   if(!envs.length){{ tb.innerHTML = '<tr><td colspan="9" style="padding:10px">暂无已注册环境</td></tr>'; }}
   else tb.innerHTML = envs.map(e=>{{
@@ -818,6 +829,22 @@ async function loadEnvs(){{
       '<td style="padding:6px">'+esc(caps.extension_version||'—')+'<div class="sub">p'+(caps.protocol_version||1)+'</div></td>'+
       '<td style="padding:6px" title="'+new Date((e.last_seen||0)*1000).toLocaleString()+'">'+(typeof ago==='number'?(ago<60?ago+'s 前':Math.round(ago/60)+'m 前'):ago)+'</td>'+
       '<td style="padding:6px">'+(e.op_count||0)+'</td></tr>';
+  }}).join('');
+  const sd = await jget('/api/ext/steps?limit=20').catch(()=>({{steps:[]}}));
+  const sb = $('#step-body');
+  const steps = (sd && sd.steps) || [];
+  if(!steps.length){{ sb.innerHTML = '<tr><td colspan="7" style="padding:10px">暂无步骤</td></tr>'; }}
+  else sb.innerHTML = steps.map(s=>{{
+    const res = s.result || {{}};
+    const ago = s.updated ? Math.max(0, Math.round((Date.now()/1000 - s.updated))) : '—';
+    const resTxt = res.error ? ('✗ '+esc(String(res.error).slice(0,40))) : (s.result_ok ? '✓' : (s.status==='unknown' ? '<span style="color:#f59e0b">结果未知</span>' : '—'));
+    return '<tr><td style="padding:6px;font-family:ui-monospace,monospace" title="'+esc(s.job_id)+'">'+esc(String(s.job_id||'').slice(0,10))+'</td>'+
+      '<td style="padding:6px">'+esc(s.env_id||'—')+'</td>'+
+      '<td style="padding:6px">'+esc(s.op||s.kind||'')+'</td>'+
+      '<td style="padding:6px"><span class="tag st-'+esc(s.status==='unknown'?'offline':(s.status==='confirmed'||s.status==='completed'?'online':s.status))+'">'+esc(s.status||'')+(s.cancel_requested?' ⚑':'')+'</span></td>'+
+      '<td style="padding:6px">'+(s.late_by_s!=null?s.late_by_s.toFixed(1)+'s':'—')+'</td>'+
+      '<td style="padding:6px">'+resTxt+(res.replayed?' <span class="sub">replayed</span>':'')+'</td>'+
+      '<td style="padding:6px" title="'+new Date((s.updated||0)*1000).toLocaleString()+'">'+(typeof ago==='number'?(ago<60?ago+'s 前':Math.round(ago/60)+'m 前'):ago)+'</td></tr>';
   }}).join('');
   const ev = await jget('/api/ext/envs/events').catch(()=>({{events:[]}}));
   const el = $('#env-events');

@@ -16,6 +16,13 @@ Public surface used by ext_api.py:
     mark(env_id, status)                       state transitions used by the scheduler (§6)
     note_job(env_id)                           op counter
     handle_get / handle_post                   routing
+
+v0.35.0 (SPEC-002 fault matrix) — durable step ledger + idempotency ledger in the same runtime.db:
+    step_create / step_transition / step_get / list_steps / steps_summary
+    idem_key / idem_begin / idem_finish / idem_lookup        five-tuple idempotency (centre gate)
+    recover_on_startup()                          pending→expired, delivered→unknown, inflight→unknown
+    check_connection(client_id, gen, conn)        F6: reject results from a superseded connection
+    terminal_events(env_id, events)               F7: companion forwards buffered /v1/event batches
 """
 from __future__ import annotations
 
@@ -93,6 +100,22 @@ def _conn():
                 ts REAL, env_id TEXT, kind TEXT, detail_json TEXT
             );
             CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+            -- v0.35.0 (SPEC-002): durable step ledger + idempotency ledger. Result JSON is the trimmed tool result
+            -- (no page bodies beyond what the tool already returned); never cookies or credentials.
+            CREATE TABLE IF NOT EXISTS steps (
+                job_id TEXT PRIMARY KEY,
+                env_id TEXT, client_id TEXT, kind TEXT, op TEXT, task_id TEXT,
+                status TEXT, created REAL, updated REAL, leased_at REAL, finished_at REAL,
+                cancel_requested INTEGER DEFAULT 0, late_by_s REAL, dedupe TEXT, idem_key TEXT,
+                result_ok INTEGER, result_json TEXT, error TEXT, receipt_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_steps_status ON steps(status, updated);
+            CREATE INDEX IF NOT EXISTS idx_steps_env ON steps(env_id, updated);
+            CREATE TABLE IF NOT EXISTS idempotency (
+                env_id TEXT, account_id TEXT, operation TEXT, peer_id TEXT, dedupe_key TEXT,
+                status TEXT, job_id TEXT, result_json TEXT, created REAL, expires_at REAL,
+                PRIMARY KEY (env_id, account_id, operation, peer_id, dedupe_key)
+            );
             """
         )
         c.commit()
@@ -129,6 +152,15 @@ def _row_env(r):
         except Exception:
             d[k] = {}
     return d
+
+
+def _lease_ms(body):
+    """Lease in ms; clamped to [4000, 600000] so a misconfigured caller cannot lease an env for 1 ms or forever."""
+    try:
+        v = int((body or {}).get("lease_ms") or LEASE_MS_DEFAULT)
+    except Exception:
+        v = LEASE_MS_DEFAULT
+    return max(4000, min(v, 600000))
 
 
 def _normalize_caps(caps):
@@ -195,7 +227,7 @@ def register(body):
                 " watch_json, first_seen, last_seen, lease_ms, op_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
                 (env_id, client_id, label, json.dumps(tags, ensure_ascii=False), mode, "online", generation,
                  json.dumps(caps, ensure_ascii=False), str(body.get("node_id") or "")[:80],
-                 json.dumps(watch, ensure_ascii=False), now, now, int(body.get("lease_ms") or LEASE_MS_DEFAULT)))
+                 json.dumps(watch, ensure_ascii=False), now, now, _lease_ms(body)))
             _event(c, env_id, "registered", generation=generation, transport=",".join(caps["transports"]))
             c.execute(
                 "INSERT OR REPLACE INTO connections (connection_id, env_id, client_id, generation, transport, started)"
@@ -206,9 +238,9 @@ def register(body):
             if conn and conn["env_id"] == env_id and conn["ended"] is None:
                 generation = int(row["generation"])
                 status = "online" if row["status"] not in ("human", "cooldown") else row["status"]
-                c.execute("UPDATE envs SET last_seen=?, status=?, label=?, tags_json=?, mode=?, caps_json=?, watch_json=? WHERE env_id=?",
+                c.execute("UPDATE envs SET last_seen=?, status=?, label=?, tags_json=?, mode=?, caps_json=?, watch_json=?, lease_ms=? WHERE env_id=?",
                           (now, status, label or row["label"], json.dumps(tags, ensure_ascii=False) if tags else row["tags_json"],
-                           mode, json.dumps(caps, ensure_ascii=False), json.dumps(watch, ensure_ascii=False) if watch else row["watch_json"], env_id))
+                           mode, json.dumps(caps, ensure_ascii=False), json.dumps(watch, ensure_ascii=False) if watch else row["watch_json"], _lease_ms(body), env_id))
                 c.execute("UPDATE connections SET generation=?, transport=?, ended=NULL, end_reason=NULL WHERE connection_id=?",
                           (generation, ",".join(caps["transports"]), connection_id))
             else:
@@ -221,14 +253,14 @@ def register(body):
                     (connection_id, env_id, client_id, generation, ",".join(caps["transports"]), now))
                 status = "online" if row["status"] not in ("human", "cooldown") else row["status"]
                 c.execute("UPDATE envs SET client_id=?, last_seen=?, status=?, generation=?, label=?, tags_json=?, mode=?,"
-                          " caps_json=?, watch_json=? WHERE env_id=?",
+                          " caps_json=?, watch_json=?, lease_ms=? WHERE env_id=?",
                           (client_id, now, status, generation, label or row["label"],
                            json.dumps(tags, ensure_ascii=False) if tags else row["tags_json"], mode,
                            json.dumps(caps, ensure_ascii=False),
-                           json.dumps(watch, ensure_ascii=False) if watch else row["watch_json"], env_id))
+                           json.dumps(watch, ensure_ascii=False) if watch else row["watch_json"], _lease_ms(body), env_id))
                 _event(c, env_id, "generation_bump", generation=generation, connection_id=connection_id)
     return {"ok": True, "env_id": env_id, "generation": generation, "server_time": now,
-            "lease_ms": int(body.get("lease_ms") or LEASE_MS_DEFAULT),
+            "lease_ms": _lease_ms(body),
             "control": {"cancels": [], "watch_set": []},
             "policy": {"min_protocol": PROTOCOL_VERSION, "protocol_version": PROTOCOL_VERSION},
             "revoked_env": revoked_other}, 200
@@ -248,7 +280,7 @@ def heartbeat_effect(client_id, gen=None, conn=None):
                 return None, {}, False            # legacy client, never registered: untouched behaviour
             return None, {"revoked": True, "reason": "E_ENV_UNKNOWN"}, True
         env_id = row["env_id"]
-        c.execute("UPDATE envs SET last_seen=? WHERE env_id=?", (now, env_id))
+        # 先判吊销再更新 last_seen / 复活 offline：被取代的旧连接即使还在轮询，也不得把 env 刷成 online（F6 根因修复）
         if gen is not None and int(gen) != int(row["generation"]):
             _event(c, env_id, "stale_generation_poll", gen=int(gen), current=int(row["generation"]))
             return _row_env(row), {"revoked": True, "reason": "E_STALE_GENERATION", "gen": int(row["generation"])}, True
@@ -257,6 +289,9 @@ def heartbeat_effect(client_id, gen=None, conn=None):
             if cr is not None and (cr["env_id"] != env_id or cr["ended"] is not None):
                 _event(c, env_id, "stale_connection_poll", connection_id=conn)
                 return _row_env(row), {"revoked": True, "reason": "E_STALE_CONNECTION", "gen": int(row["generation"])}, True
+        if row["status"] == "offline":
+            _set_status(c, env_id, "online", reason="heartbeat_resumed", **{"from": "offline"})
+        c.execute("UPDATE envs SET last_seen=? WHERE env_id=?", (now, env_id))
         row = c.execute("SELECT * FROM envs WHERE env_id=?", (env_id,)).fetchone()
     return _row_env(row), {}, False
 
@@ -270,6 +305,7 @@ def env_by_client(client_id):
         return None
     with _tx() as c:
         r = _env_by_client(c, client_id)
+        r = _reap_leases(c, [r], time.time())[0] if r is not None else None
     return _row_env(r)
 
 
@@ -277,13 +313,8 @@ def list_envs():
     now = time.time()
     with _tx() as c:
         rows = c.execute("SELECT * FROM envs ORDER BY last_seen DESC").fetchall()
-    out = []
-    for r in rows:
-        e = _row_env(r)
-        if e["status"] == "online" and now - float(e.get("last_seen") or 0) > float(e.get("lease_ms") or LEASE_MS_DEFAULT) / 1000.0 * 2:
-            e["status"] = "offline"      # lease expired: shown stale, never silently dropped (fleet-protocol rule)
-        out.append(e)
-    return out
+        rows = _reap_leases(c, rows, now)
+    return [_row_env(r) for r in rows]
 
 
 def get_env(env_id):
@@ -291,6 +322,7 @@ def get_env(env_id):
         r = c.execute("SELECT * FROM envs WHERE env_id=?", (env_id,)).fetchone()
         if r is None:
             return None
+        r = _reap_leases(c, [r], time.time())[0]
         conns = c.execute("SELECT * FROM connections WHERE env_id=? ORDER BY started DESC LIMIT 20", (env_id,)).fetchall()
         evs = c.execute("SELECT ts, kind, detail_json FROM env_events WHERE env_id=? ORDER BY id DESC LIMIT 30", (env_id,)).fetchall()
     e = _row_env(r)
@@ -302,6 +334,23 @@ def get_env(env_id):
 def _set_status(c, env_id, status, **detail):
     c.execute("UPDATE envs SET status=? WHERE env_id=?", (status, env_id))
     _event(c, env_id, "status", to=status, **detail)
+
+
+def _reap_leases(c, rows, now):
+    """Mark online/idle/running envs whose lease (2x lease_ms without heartbeat) expired as offline. Mutates sqlite3.Row -> re-read."""
+    changed = []
+    for r in rows:
+        if r is not None and r["status"] in ("online", "idle", "running") and now - float(r["last_seen"] or 0) > float(r["lease_ms"] or LEASE_MS_DEFAULT) / 1000.0 * 2:
+            _set_status(c, r["env_id"], "offline", reason="lease_expired", **{"from": r["status"]})
+            changed.append(r["env_id"])
+    if changed:
+        fresh = {}
+        for eid in changed:
+            rr = c.execute("SELECT * FROM envs WHERE env_id=?", (eid,)).fetchone()
+            if rr is not None:
+                fresh[eid] = rr
+        rows = [fresh.get(r["env_id"], r) if r is not None else None for r in rows]
+    return rows
 
 
 def env_action(env_id, body):
@@ -414,16 +463,19 @@ def resolve_target(target):
     """SPEC-001 §5: env_id > client_id > tags. Tags must hit exactly one online env."""
     target = target if isinstance(target, dict) else {}
     with _tx() as c:
+        now = time.time()
         if target.get("env_id"):
             r = c.execute("SELECT * FROM envs WHERE env_id=?", (str(target["env_id"]).lower(),)).fetchone()
+            r = _reap_leases(c, [r], now)[0] if r is not None else None
             return (_row_env(r), None) if r else (None, {"ok": False, "error": "E_TARGET_UNKNOWN", "env_id": target["env_id"]})
         if target.get("client_id"):
             r = c.execute("SELECT * FROM envs WHERE client_id=?", (str(target["client_id"]),)).fetchone()
+            r = _reap_leases(c, [r], now)[0] if r is not None else None
             return (_row_env(r), None) if r else (None, {"ok": False, "error": "E_TARGET_UNKNOWN", "client_id": target["client_id"]})
         tags = target.get("tags") if isinstance(target.get("tags"), dict) else {}
         if not tags:
             return None, {"ok": False, "error": "E_TARGET_REQUIRED", "message": "target.env_id | target.client_id | target.tags required"}
-        rows = [_row_env(x) for x in c.execute("SELECT * FROM envs").fetchall()]
+        rows = [_row_env(x) for x in _reap_leases(c, c.execute("SELECT * FROM envs").fetchall(), now)]
     cands = [e for e in rows if all(str((e.get("tags") or {}).get(k)) == str(v) for k, v in tags.items())]
     if target.get("require") == "online":
         cands = [e for e in cands if e.get("status") in ("online", "idle", "running")]
@@ -449,6 +501,15 @@ def handle_get(handler, p, qs):
     elif p == "/api/ext/envs/caps":
         data, code = {"ok": True, "policy": {"min_protocol": PROTOCOL_VERSION, "protocol_version": PROTOCOL_VERSION},
                       "server_time": time.time()}, 200
+    elif p == "/api/ext/steps":
+        data, code = {"ok": True, "steps": list_steps(status=q("status"), env_id=q("env_id"), limit=q("limit", "50")),
+                      "server_time": time.time()}, 200
+    elif p == "/api/ext/steps/summary":
+        data, code = {"ok": True, "summary": steps_summary(), "server_time": time.time()}, 200
+    elif p.startswith("/api/ext/steps/"):
+        sid = p[len("/api/ext/steps/"):].strip("/")
+        st = step_get(sid) if sid and "/" not in sid else None
+        data, code = ({"ok": True, "step": st}, 200) if st else ({"ok": False, "error": "E_STEP_UNKNOWN"}, 404)
     elif p.startswith("/api/ext/envs/"):
         env_id = p[len("/api/ext/envs/"):].strip("/")
         if env_id and "/" not in env_id:
@@ -462,9 +523,283 @@ def handle_post(handler, p, body):
     data, code = {"ok": False, "error": "not found"}, 404
     if p == "/api/ext/envs/register":
         data, code = register(body)
+    elif p.startswith("/api/ext/envs/") and p.endswith("/events"):
+        env_id = p[len("/api/ext/envs/"):-len("/events")].strip("/")
+        data, code = terminal_events(env_id, body)
     elif p.startswith("/api/ext/envs/") and p.endswith("/action"):
         env_id = p[len("/api/ext/envs/"):-len("/action")].strip("/")
         r = env_action(env_id, body)
         data, code = (r, 200) if isinstance(r, dict) else r
     handler._json(data, code=code)
     return True
+
+# --------------------------------------------------------------------------
+# v0.35.0 — SPEC-002 fault matrix: durable step ledger, five-tuple idempotency,
+# crash recovery, stale-connection result guard, companion event batches.
+# --------------------------------------------------------------------------
+STEP_ACTIVE = ("pending", "delivered", "running", "cancel_requested")
+STEP_FINAL = ("completed", "confirmed", "failed", "cancelled", "expired")
+IDEM_TTL_S = 7 * 24 * 3600
+
+
+def idem_key(env_id, account_id, operation, peer_id, dedupe_key):
+    """Normalised five-tuple (SPEC-002 §2). account_id falls back to env_id (Q2)."""
+    if not str(dedupe_key or "").strip():
+        return None
+    env = str(env_id or "").strip().lower()[:64] or "-"
+    acct = str(account_id or "").strip()[:96] or env
+    op = str(operation or "").strip().lower()[:48] or "-"
+    peer = str(peer_id or "").strip()[:96] or "-"
+    return (env, acct, op, peer, str(dedupe_key).strip()[:120])
+
+
+def idem_sha(key):
+    import hashlib
+    return "idem-" + hashlib.sha256("\x1f".join(key).encode("utf-8")).hexdigest()[:32]
+
+
+def idem_begin(key, job_id):
+    """Reserve the key. Returns (row|None, created:bool). row is the *existing* row when not created."""
+    if key is None:
+        return None, False
+    now = time.time()
+    with _tx() as c:
+        c.execute("DELETE FROM idempotency WHERE status IN ('done','failed') AND expires_at IS NOT NULL AND expires_at < ?", (now,))
+        cur = c.execute("INSERT OR IGNORE INTO idempotency (env_id, account_id, operation, peer_id, dedupe_key, status, job_id, created)"
+                        " VALUES (?,?,?,?,?,'inflight',?,?)", (key + (job_id, now)))
+        if cur.rowcount == 1:
+            return None, True
+        r = c.execute("SELECT * FROM idempotency WHERE env_id=? AND account_id=? AND operation=? AND peer_id=? AND dedupe_key=?", key).fetchone()
+    return (dict(r) if r else None), False
+
+
+def idem_lookup(key):
+    if key is None:
+        return None
+    with _tx() as c:
+        r = c.execute("SELECT * FROM idempotency WHERE env_id=? AND account_id=? AND operation=? AND peer_id=? AND dedupe_key=?", key).fetchone()
+    return dict(r) if r else None
+
+
+def receipt_state(res):
+    """Normalize SendReceipt which may arrive as a dict {state:...} (SPEC-003) or a bare state string (legacy)."""
+    r = res.get("receipt") if isinstance(res, dict) else None
+    if isinstance(r, dict):
+        v = r.get("state")
+        return str(v) if v is not None else None
+    if r is not None and r != "":
+        return str(r)
+    return None
+
+
+def idem_finish(key, job_id, result, ok):
+    """Store the first result so replays can return it (I2). Unknown outcomes keep the key reserved (I3)."""
+    if key is None:
+        return
+    now = time.time()
+    status = "done" if ok else ("unknown" if receipt_state(result) in ("unknown", "typed") else "failed")
+    with _tx() as c:
+        c.execute("UPDATE idempotency SET status=?, result_json=?, expires_at=? WHERE env_id=? AND account_id=? AND operation=? AND peer_id=? AND dedupe_key=? AND job_id=?",
+                  (status, json.dumps(_idem_trim(result), ensure_ascii=False, default=str)[:60000] if status in ("done", "failed") else None,
+                   now + IDEM_TTL_S if status in ("done", "failed") else None, key[0], key[1], key[2], key[3], key[4], job_id))
+
+
+def _idem_trim(result):
+    if isinstance(result, dict):
+        return {k: v for k, v in result.items() if k not in ("shot", "image", "html", "telemetry")}
+    return result
+
+
+def step_create(job_id, env_id, client_id, kind, op, dedupe="", idem_hash="", task_id=""):
+    now = time.time()
+    with _tx() as c:
+        c.execute("INSERT OR REPLACE INTO steps (job_id, env_id, client_id, kind, op, task_id, status, created, updated, dedupe, idem_key)"
+                  " VALUES (?,?,?,?,?,?,'pending',?,?,?,?)",
+                  (job_id, env_id or "", client_id or "", kind or "", op or "", task_id or job_id, now, now, dedupe or "", idem_hash or ""))
+        if env_id:
+            _event(c, env_id, "step", job_id=job_id, to="pending", op=op)
+
+
+def step_get(job_id):
+    with _tx() as c:
+        r = c.execute("SELECT * FROM steps WHERE job_id=?", (job_id,)).fetchone()
+    if r is None:
+        return None
+    d = dict(r)
+    for k in ("result", "receipt"):
+        try:
+            d[k] = json.loads(d.pop(k + "_json") or "null")
+        except Exception:
+            d[k] = None
+    return d
+
+
+def step_transition(job_id, status, **fields):
+    """Move a step; returns the previous status (None when the step does not exist). Writes an env_event per move."""
+    now = time.time()
+    with _tx() as c:
+        r = c.execute("SELECT * FROM steps WHERE job_id=?", (job_id,)).fetchone()
+        if r is None:
+            return None
+        prev = r["status"]
+        if prev == status and not fields:
+            return prev
+        sets = ["status=?", "updated=?"]
+        vals = [status, now]
+        if status == "delivered":
+            sets.append("leased_at=?"); vals.append(now)
+        if status in STEP_FINAL or status == "unknown":
+            sets.append("finished_at=?"); vals.append(now)
+            if status == "confirmed" or status == "completed":
+                sets.append("cancel_requested=0")
+        if "cancel_requested" in fields:
+            sets.append("cancel_requested=?"); vals.append(1 if fields["cancel_requested"] else 0)
+        if "result" in fields:
+            res = fields["result"] if isinstance(fields["result"], dict) else {}
+            ok = bool(res.get("ok"))
+            sets += ["result_ok=?", "result_json=?", "error=?"]
+            vals += [1 if ok else 0, json.dumps(_idem_trim(res), ensure_ascii=False, default=str)[:120000], (str(res.get("error") or "")[:200] if not ok else "")]
+            if isinstance(res.get("receipt"), dict):
+                sets.append("receipt_json=?"); vals.append(json.dumps(res["receipt"], ensure_ascii=False, default=str)[:2000])
+            elif isinstance(res.get("receipt"), str) and res.get("receipt"):
+                sets.append("receipt_json=?"); vals.append(json.dumps({"state": res["receipt"]}, ensure_ascii=False))
+        if fields.get("late_by_s") is not None:
+            sets.append("late_by_s=?"); vals.append(float(fields["late_by_s"]))
+        c.execute("UPDATE steps SET " + ",".join(sets) + " WHERE job_id=?", tuple(vals) + (job_id,))
+        if r["env_id"]:
+            _event(c, r["env_id"], "step", job_id=job_id, op=r["op"], **{"from": prev, "to": status}, late_by_s=fields.get("late_by_s"), reason=fields.get("reason"))
+    return prev
+
+
+def env_event(env_id, kind, **detail):
+    """Append one env_event from the job layer (late_result / cancel_ignored / ...). No-op without env."""
+    if not env_id:
+        return
+    with _tx() as c:
+        _event(c, env_id, kind, **detail)
+
+
+def is_write_op(op):
+    """SPEC-002 I1: everything not in the read-only whitelist is a write for ledger purposes."""
+    return str(op or "") not in _READONLY_OPS
+
+
+def idem_finish_by_job(job_id, result, ok):
+    """Finish the idempotency row that belongs to job_id (used when the five-tuple itself is no longer in memory)."""
+    now = time.time()
+    status = "done" if ok else ("unknown" if receipt_state(result) in ("unknown", "typed") else "failed")
+    with _tx() as c:
+        c.execute("UPDATE idempotency SET status=?, result_json=?, expires_at=? WHERE job_id=? AND status IN ('inflight','unknown')",
+                  (status, json.dumps(_idem_trim(result), ensure_ascii=False, default=str)[:60000] if status in ("done", "failed") else None,
+                   now + IDEM_TTL_S if status in ("done", "failed") else None, job_id))
+
+
+def list_steps(status=None, env_id=None, limit=50):
+    lim = max(1, min(int(limit or 50), 300))
+    sql, args = "SELECT * FROM steps", []
+    conds = []
+    if status:
+        conds.append("status=?"); args.append(status)
+    if env_id:
+        conds.append("env_id=?"); args.append(env_id)
+    if conds:
+        sql += " WHERE " + " AND ".join(conds)
+    sql += " ORDER BY updated DESC LIMIT ?"
+    args.append(lim)
+    with _tx() as c:
+        rows = c.execute(sql, tuple(args)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["result"] = json.loads(d.pop("result_json") or "null")
+        except Exception:
+            d["result"] = None
+            d.pop("result_json", None)
+        if isinstance(d.get("result"), dict):
+            d["result"] = {k: d["result"].get(k) for k in ("ok", "error", "code", "cancelled", "replayed", "receipt", "ms") if k in d["result"]}
+        d.pop("receipt_json", None)
+        d.pop("idem_key", None)
+        out.append(d)
+    return out
+
+
+def steps_summary():
+    with _tx() as c:
+        rows = c.execute("SELECT status, COUNT(*) AS n FROM steps GROUP BY status").fetchall()
+        unk = c.execute("SELECT COUNT(*) AS n FROM steps WHERE status='unknown' AND updated < ?", (time.time() - 24 * 3600,)).fetchone()
+    s = {r["status"]: int(r["n"]) for r in rows}
+    s["needs_reconcile"] = int(unk["n"] if unk else 0)
+    s["total"] = sum(v for k, v in s.items() if k != "needs_reconcile")
+    return s
+
+
+def recover_on_startup():
+    """SPEC-002 §3.2 / F2: after a centre restart the in-memory _Jobs is gone; the ledger decides.
+    pending (never leased) → expired (caller may resubmit with the same idempotency key);
+    delivered/running/cancel_requested → unknown (the browser may still post a late result);
+    inflight idempotency rows whose job is gone → unknown so a resubmit gets E_UNKNOWN instead of E_INFLIGHT forever."""
+    now = time.time()
+    out = {"expired": 0, "unknown": 0, "idem_unknown": 0}
+    with _tx() as c:
+        for st in ("pending",):
+            n = c.execute("SELECT COUNT(*) AS n FROM steps WHERE status=?", (st,)).fetchone()["n"]
+            c.execute("DELETE FROM idempotency WHERE job_id IN (SELECT job_id FROM steps WHERE status=?)", (st,))
+            c.execute("UPDATE steps SET status='expired', updated=?, finished_at=? WHERE status=?", (now, now, st))
+            out["expired"] += int(n)
+        for st in ("delivered", "running", "cancel_requested"):
+            rows = c.execute("SELECT job_id, env_id, op FROM steps WHERE status=?", (st,)).fetchall()
+            for r in rows:
+                c.execute("UPDATE steps SET status='unknown', updated=?, finished_at=? WHERE job_id=?", (now, now, r["job_id"]))
+                if r["env_id"]:
+                    _event(c, r["env_id"], "step", job_id=r["job_id"], op=r["op"], **{"from": st, "to": "unknown"}, reason="centre_restart")
+            out["unknown"] += len(rows)
+        n = c.execute("UPDATE idempotency SET status='unknown' WHERE status='inflight' AND job_id IN (SELECT job_id FROM steps WHERE status='unknown')").rowcount
+        out["idem_unknown"] = int(n or 0)
+        c.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('recovered_at', ?)", (str(now),))
+    return out
+
+
+def check_connection(client_id, gen=None, conn=None):
+    """F6: a result posted under a superseded connection / stale generation is rejected before it touches the ledger.
+    Returns (env_row|None, err|None). Legacy clients (no gen/conn) pass through untouched."""
+    with _tx() as c:
+        row = _env_by_client(c, client_id) if client_id else None
+        if row is None or (gen is None and not conn):
+            return _row_env(row), None
+        env_id = row["env_id"]
+        if gen is not None and str(gen) != "" and int(gen) != int(row["generation"]):
+            _event(c, env_id, "stale_connection_result", gen=int(gen), current=int(row["generation"]), connection_id=conn or "")
+            return _row_env(row), {"ok": False, "error": "E_STALE_GENERATION", "gen": int(row["generation"])}
+        if conn:
+            cr = c.execute("SELECT * FROM connections WHERE connection_id=?", (conn,)).fetchone()
+            if cr is None or cr["env_id"] != env_id or cr["ended"] is not None:
+                _event(c, env_id, "stale_connection_result", connection_id=conn, gen=gen, current=int(row["generation"]))
+                return _row_env(row), {"ok": False, "error": "E_STALE_CONNECTION", "gen": int(row["generation"])}
+        if conn:
+            c.execute("UPDATE connections SET started=started WHERE connection_id=?", (conn,))
+    return _row_env(row), None
+
+
+def terminal_events(env_id, body):
+    """F7: companion forwards its buffered /v1/event batch (already ordered). Stored as env_events, never as page text."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "body must be object"}, 400
+    evs = body.get("events") if isinstance(body.get("events"), list) else []
+    now = time.time()
+    with _tx() as c:
+        r = c.execute("SELECT env_id FROM envs WHERE env_id=?", (env_id,)).fetchone()
+        if r is None:
+            return {"ok": False, "error": "E_ENV_UNKNOWN"}, 404
+        full = c.execute("SELECT status, last_seen, lease_ms FROM envs WHERE env_id=?", (env_id,)).fetchone()
+        if full and (full["status"] == "offline" or (full["status"] in ("online", "idle", "running") and now - float(full["last_seen"] or 0) > float(full["lease_ms"] or LEASE_MS_DEFAULT) / 1000.0 * 2)):
+            _set_status(c, env_id, "idle", reason="upstream_reconnected", **{"from": "offline"})
+        stored = 0
+        for e in evs[:200]:
+            if not isinstance(e, dict):
+                continue
+            d = {k: (str(v)[:200] if v is not None else None) for k, v in e.items() if k in ("id", "state", "progress", "line", "tier", "needsHuman", "error", "profileId")}
+            _event(c, env_id, "terminal_event", **d)
+            stored += 1
+        c.execute("UPDATE envs SET last_seen=? WHERE env_id=?", (now, env_id))
+    return {"ok": True, "env_id": env_id, "stored": stored, "server_time": now}, 200

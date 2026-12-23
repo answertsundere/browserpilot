@@ -1,7 +1,7 @@
 # SPEC-003 — IM 事件协议：归一化模型、规格与适配器边界、可靠事件通道
 
 状态：M0 规格稿 v1（2026-12-23）。上游：`SPEC-001`（身份/门禁）、`SPEC-002`（状态机/回执）。
-实现目标：v0.34.0（只读：`im_map/list/open/read/watch/sync`）→ v0.35.0（`im_send` + 策略）→ v0.36.0（平台专项）。行号取自开源仓提交 `d930836`，函数名为权威。
+实现目标（版本顺延见 CONTEXT.md §7：M2 实际发布为 v0.35.0）：v0.36.0（只读：`im_map/list/open/read/watch/sync`）→ v0.37.0（`im_send` + 策略）→ v0.38.0（平台专项）。行号取自开源仓提交 `d930836`，函数名为权威。
 
 ## 1. 目标 / 非目标
 
@@ -57,7 +57,7 @@ SendReceipt（见 SPEC-002 §6）
 
 ```json
 {
-  "id": "im_1688", "label": "1688 询价", "kind": "im", "version": 1, "min_extension": "0.34.0",
+  "id": "im_1688", "label": "1688 询价", "kind": "im", "version": 1, "min_extension": "0.36.0",
   "urlPattern": "air\\.1688\\.com|work\\.1688\\.com",
   "frame": { "selector": "iframe[src*='wangwang']", "waitFor": "body" },
   "list": {

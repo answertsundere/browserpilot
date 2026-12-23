@@ -31,3 +31,4 @@ jobs:
           python tests/test_v031.py --no-browser
           python tests/test_v032_flywheel.py --no-browser
           python tests/test_v033_runtime.py --no-browser
+          python tests/test_v035_reliability.py --no-browser

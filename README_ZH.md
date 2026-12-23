@@ -136,14 +136,17 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 - **本地 0 Token 自动自愈**：`active` 配方拉取后缓存在扩展本地（`chrome.storage.local.flywheelRecipes`）。下次遇到同类卡点，扩展先用本地缓存配方做现场处理并重试原操作一次（输入框用 `${value}` 带入本次真实输入值），**不需要调用任何大模型**；结果回传中心统计。若实战反馈连续失败（失败 ≥4 次且多于成功）或在多机实战验证中 ≥2 台失败，中心自动回滚；管理员手动「回滚」后各电脑下次同步立即移除本地缓存。
 - **双层组件池与可视化管理**：每台电脑本地维护组件池，同时定期或按指令把页面组件上报到中心 `component_pool`（中心组件池 `/api/ext/components/pool`）。打开 `http://127.0.0.1:18765/api/ext/hub` → **「🧩 组件飞轮」** 标签页即可看到：在线电脑节点（点电脑名可改备注名，方便认出是谁的电脑）、组件卡点签名池、配方票数与状态、配方 DSL 详情、验证记录与飞轮事件流（页面每 10 秒自动刷新）。
 
-### 🖥 运行时控制面：一个中心管多台浏览器、后台不抢焦点、取消真能打断、v0.33.1 提速与防卡死加固（v0.34.0 新增）
+### 🖥 运行时控制面与可靠执行内核：多环境一个中心管、后台不抢焦点、任务可取消、断线/重启不丢不重（v0.34.0 新增，v0.35.0 强化）
 当同一个后端挂着多个 Chrome 档案 / 多台电脑时，BrowserPilot 不再把它们当成匿名 `client_id`，而是注册成有名字的**环境**（`env_id` + 稳定 `client_id` + `connection_id` + 单调递增 `generation`）：
 - **注册与心跳零新增轮询**：`extension/runtime_agent.js` 启动即注册（`POST /api/ext/envs/register`，按 connection 幂等）；现有 `jobs/next` 长轮询带上 `gen`/`conn`，过期 generation 直接回 `revoked`，半死的 Service Worker 永远领不到任务。
 - **中心侧闸门**：`POST /api/ext/jobs/submit` 接受 `target {env_id | client_id | tags}`；被暂停 / 人工接管 / 冷却中的环境对**写操作**返回 `409 E_ENV_STATE`（只读放行），派发前校验能力与规格版本，并支持 `dedupe` 幂等键。
 - **取消真的能打断**：`POST /api/ext/jobs/<id>/cancel` 立即作废 pending 任务；执行中的任务由并行控制轮询 + relay 内取消观察者打断并回传 `cancelled`；超时后迟到的结果记为 `done_late`，已取消的不复活。
 - **后台模式**（设置 → 「环境注册」）：AI 开的标签页绝不抢焦点，只有运营本人的手势才置前；切换后下一个动作即生效。
 - **Hub 标签「🖥 环境矩阵」**：KPI 卡、多选环境表、暂停 / 恢复 / 冷却 / 清除冷却 / 同步配方 动作与实时事件流；CDP 终端（fleet companion）走同一接口注册，出现在同一张矩阵里。
-- **接口**：`GET /api/ext/envs`、`GET /api/ext/envs/<id>`、`GET /api/ext/envs/events`、`GET /api/ext/envs/caps`；`POST /api/ext/envs/register`、`POST /api/ext/envs/<id>/action`。只存身份、标签、能力与状态（`server/runtime.db`），不存页面内容与凭据。规格见 [specs/](specs/)（SPEC-001/002/003）。
+- **可靠执行内核（v0.35.0 新增，SPEC-002 F1–F8）**：`runtime.db` 持久化步骤账本（`steps` + 五元组幂等表 `idempotency`）；并发同幂等键提交只有 1 个入队、另一个得 `409 E_INFLIGHT`，已完成键重复提交直接 `replayed:true` 返回首次结果（不再触碰浏览器），上一次结果未知期间重提得 `409 E_UNKNOWN`；扩展侧第二道幂等闸（`chrome.storage.local.idem`）命中直接 `replayed:true` 不再执行 `browserOp`；结果**先落 outbox 再回传**（`chrome.storage.local.resultOutbox`），SW 被杀或中心重启后自动补投并落账 `confirmed/completed`（`late:true`）；超时与取消后回读前中止都落 `unknown` 回执（`completed + receipt.state=unknown`），绝不盲重发；旧 generation / 已顶替连接的迟到回传 `409` 拒收并记 `stale_connection_result`；租约过期环境自动落 `offline` 并关闭写闸门（旧连接心跳不会误复活）。
+- **步骤账本与 CDP 终端桥**：`GET /api/ext/steps`、`GET /api/ext/steps/<id>`、`GET /api/ext/steps/summary`（含 `needs_reconcile`）、`POST /api/ext/envs/<id>/events`（companion 断网本地持久缓冲、恢复按序自动转发，终端环境恢复 `idle`）；Hub「🖥 环境矩阵」新增 unknown 步骤 KPI 与「任务步骤账本」表。
+- **速度与稳定性加固（并入 v0.33.1 + v0.34.1）**：只有真实注入超时和任务硬超时才打坏标签页熔断（装饰性 settle 超时不再误熔断）；按操作分级的客户端预算与服务端中继上限对齐（批 22–50s / open|wait 28s / 其它 22s）；`open` 四分支严格校验 URL 匹配与就绪状态（`page_load_timeout` / `frame_swapped` 标 `retryable:true`）；`cancelled` 与 `cancelled_after_send` 不当作可重试超时。
+- **接口**：`GET /api/ext/envs`、`GET /api/ext/envs/<id>`、`GET /api/ext/envs/events`、`GET /api/ext/envs/caps`；`POST /api/ext/envs/register`、`POST /api/ext/envs/<id>/action`。只存身份、标签、能力与状态（`server/runtime.db`），不存页面内容与凭据。测试：`python tests/test_v033_runtime.py`、`python tests/test_v035_reliability.py`。规格见 [specs/](specs/)（SPEC-001/002/003）。
 ### 🔌 API Sense Replay 接口重放（第 18 个工具 `browser_api`）
 - 自动记录页面自己发出的只读 XHR/fetch 模板，剔除 `Cookie`、`Authorization`、`sign`、`token` 请求头与敏感参数。
 - 替换 `page` / `pageSize` 参数按 300–3000ms 间隔重放 1–10 页，遇 `401/403`、登录跳转或非 JSON 立即熔断；响应自动脱敏。

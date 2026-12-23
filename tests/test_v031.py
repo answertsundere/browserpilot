@@ -39,7 +39,7 @@ for _p in (os.path.join(ROOT, "server"), ROOT):
 def test_v031_contracts():
     import ext_api as api
 
-    assert api.VERSION == "0.34.0", api.VERSION
+    assert api.VERSION == "0.35.0", api.VERSION
 
     def props_of(tool_name):
         for t in api.TOOLS:

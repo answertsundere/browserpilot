@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BrowserPilot",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "description": "Open-source local-first AI browser copilot: 0-Token Trace-to-Skill 2.0 with self-healing, Event Sentinel monitors, read-only API Sense replay, streaming thinking, dual-theme UI, 3-tier safety guardrails and Artifacts Studio.",
   "minimum_chrome_version": "116",
   "permissions": [

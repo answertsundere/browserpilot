@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v0.34.0 runtime control plane (SPEC-001) tests.
+"""v0.35.0 runtime control plane (SPEC-001) tests.
 
 Unit (always): runtime_store contracts (register idempotency / generation bump / revoked heartbeat / gate matrix /
 resolve_target), job lifecycle (cancel pending + delivered, late result, dedupe), HTTP routes incl. Origin guard.
@@ -33,7 +33,7 @@ import runtime_store as rs  # noqa: E402
 import ext_api  # noqa: E402
 
 CAPS = {
-    "extension_version": "0.34.0",
+    "extension_version": "0.35.0",
     "protocol_version": 3,
     "tools": ["snapshot", "click", "type", "key", "extract", "open", "wait", "scroll"],
     "spec_versions": {"SPEC-001": 1, "SPEC-002": 1},
@@ -413,7 +413,7 @@ def main():
             finally:
                 srv.shutdown()
                 srv.server_close()
-        print("ALL v0.34.0 RUNTIME TESTS PASS (%s)" % ("no-browser" if args.no_browser else "full E2E"))
+        print("ALL v0.35.0 RUNTIME TESTS PASS (%s)" % ("no-browser" if args.no_browser else "full E2E"))
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 

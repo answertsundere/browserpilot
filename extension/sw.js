@@ -806,7 +806,7 @@ async function pageFx(tabId, phase, data) {
             const h = document.getElementById("__yh-agent-takeover__"); if (h) h.remove();
             try { window.__yhAgentTakeover = null; } catch (_) {}
             return true;
-          }, []);
+          }, [], { timeoutMs: 800, noBadMark: true });
         } catch (_) {}
       }
       return { ok: true, stealth: true, badge: true };
@@ -825,7 +825,7 @@ async function pageFx(tabId, phase, data) {
   }
   if (phase === "done" || phase === "error" || (phase === "ghost-hide" && d.dismiss)) { d.idleOn = !!fxIdleOn; d.idleLabel = fxIdleLabel; }
   try {
-    const p = _withTimeout(inject(tabId, "ISOLATED", agentTakeoverFx, [d]), 800, "fx_timeout");
+    const p = _withTimeout(inject(tabId, "ISOLATED", agentTakeoverFx, [d], { timeoutMs: 800, noBadMark: true }), 800, "fx_timeout");
     // v0.32.1 全相位异步派发装饰层：动画照画但绝不卡住工具返回或中继队列（done/error 原先最多白等 1.5s）
     p.catch(() => {});
     return { ok: true, fx_async: true };
@@ -940,21 +940,48 @@ async function assertWebTab(tabId) {
 }
 const _INJECT_TIMEOUT_MS = 4500;
 const _tabBadUntil = {};
+const _tabToStrikes = {};   // v0.34.1 loading 页面首次注入超时记一次，20s 内连续第 2 次超时才熔断（防慢加载误杀）
 function _markTabBad(tabId, ms) { const id = Number(tabId) || 0; if (id) _tabBadUntil[id] = Date.now() + (ms || 12000); }
 function _tabIsBad(tabId) { const id = Number(tabId) || 0; return !!(id && (_tabBadUntil[id] || 0) > Date.now()); }
 function _clearTabBad(tabId) { const id = Number(tabId) || 0; if (id) delete _tabBadUntil[id]; }
 const _PAGEJS_OPS = { click: 1, type: 1, key: 1, hover: 1, drag: 1, snapshot: 1, extract: 1, eval: 1, scroll: 1, patch: 1, vision: 1, replay_step: 1, mine_components: 1 };
-async function _execScript(spec, timeoutMs, code) {
+async function _execScript(spec, timeoutMs, code, noBadMark) {
   const codeStr = code || "inject_timeout";
+  const tid = (spec && spec.target && spec.target.tabId) ? Number(spec.target.tabId) : 0;
+  const reqMs = Number(timeoutMs) || _INJECT_TIMEOUT_MS;
+  // v0.34.1：noBadMark（装饰动画 pageFx / 智能等待 settle）走更短的内层超时且绝不写标签熔断表，
+  // 彻底消除「外层 0.8s/3s 已放弃返回，内层 4.5s _execScript 超时后再把健康页标坏 12s」的延时炸弹。
+  let effTo = reqMs;
+  if (tid && !noBadMark && reqMs >= _INJECT_TIMEOUT_MS) {
+    try {
+      const t = await chrome.tabs.get(tid);
+      if (t && t.status === "loading" && effTo < 12000) effTo = 12000;   // 正常加载中页面（子资源慢/SPA 跳转）注入预算放宽到 12s
+    } catch (_) {}
+  }
   try {
-    return await _withTimeout(chrome.scripting.executeScript(spec), timeoutMs || _INJECT_TIMEOUT_MS, codeStr);
+    const r = await _withTimeout(chrome.scripting.executeScript(spec), effTo, codeStr);
+    if (tid && _tabToStrikes[tid]) delete _tabToStrikes[tid];
+    return r;
   } catch (e) {
     const c = (e && (e.code || e.message)) || codeStr;
-    if (String(c).indexOf("inject_timeout") >= 0 || String(c).indexOf("timeout") >= 0) {
-      try { if (spec && spec.target && spec.target.tabId) _markTabBad(spec.target.tabId, 12000); } catch (_) {}
+    const isTo = String(c).indexOf("inject_timeout") >= 0 || String(e && e.code || "").indexOf("inject_timeout") >= 0;
+    if (tid && isTo && !noBadMark) {
+      try {
+        let curStatus = "";
+        try { curStatus = String(((await chrome.tabs.get(tid)) || {}).status || ""); } catch (_) {}
+        if (curStatus !== "loading") {
+          if (_tabToStrikes[tid]) delete _tabToStrikes[tid];
+          _markTabBad(tid, 12000);   // 非加载状态主线程卡死：单次 4.5s 注入超时立即熔断 12s
+        } else {
+          const prev = _tabToStrikes[tid];
+          if (prev && Date.now() - prev < 20000) { delete _tabToStrikes[tid]; _markTabBad(tid, 12000); }
+          else _tabToStrikes[tid] = Date.now();   // loading 状态需 20s 内连续 2 次注入超时才熔断
+        }
+      } catch (_) {}
     }
-    const err = new Error(String(c) === "inject_timeout" || String(c).indexOf("inject_timeout") >= 0 ? codeStr : ((e && e.message) || String(e)));
+    const err = new Error(String(c).indexOf("inject_timeout") >= 0 || String(c) === codeStr ? codeStr : ((e && e.message) || String(e)));
     err.code = String(c).indexOf("inject_timeout") >= 0 || String(e && e.code || "") === "inject_timeout" ? codeStr : "exec_error";
+    if (isTo) err.timeout_ms = effTo;
     throw err;
   }
 }
@@ -966,37 +993,48 @@ function _pageCallSafe(op, values) {
 const _pageOpsReady = new Set();   // `${tabId}:${frameId}:${world}`：当前文档已确认注入 page_ops.js，避免每次 2~3 次 IPC 重传 147KB
 function _poKey(tabId, frameId, world) { return String(tabId) + ":" + String(frameId || 0) + ":" + String(world || "ISOLATED"); }
 function _clearPageOpsTab(tabId) { for (const k of Array.from(_pageOpsReady)) { if (k.indexOf(String(tabId) + ":") === 0) _pageOpsReady.delete(k); } }
-async function inject(tabId, world, fn, args) {
-  if (typeof fn === "string") return await injectPageFn(tabId, world, fn, args);
-  const res = await _execScript({ target: { tabId }, world, func: fn, args: args || [] }, _INJECT_TIMEOUT_MS, "inject_timeout");
+async function inject(tabId, world, fn, args, opts) {
+  if (typeof fn === "string") return await injectPageFn(tabId, world, fn, args, opts);
+  const o = opts || {};
+  const toMs = Number(o.timeoutMs) || _INJECT_TIMEOUT_MS;
+  const noBad = !!o.noBadMark;
+  const res = await _execScript({ target: { tabId }, world, func: fn, args: args || [] }, toMs, "inject_timeout", noBad);
   return res && res[0] ? res[0].result : null;
 }
-async function injectPageFn(tabId, world, name, args) {
+async function injectPageFn(tabId, world, name, args, opts) {
+  const o = opts || {};
+  const toMs = Number(o.timeoutMs) || _INJECT_TIMEOUT_MS;
+  const noBad = !!o.noBadMark;
   const key = _poKey(tabId, 0, world);
   if (_pageOpsReady.has(key)) {
-    const r = await inject(tabId, world, _pageCallSafe, [name, args || []]);
+    const res1 = await _execScript({ target: { tabId }, world, func: _pageCallSafe, args: [name, args || []] }, toMs, "inject_timeout", noBad);
+    const r = res1 && res1[0] ? res1[0].result : null;
     if (!r || !r.__po_missing__) return r;
     _pageOpsReady.delete(key);   // 文档已换（bfcache/SPA 隔离世界重建）→ 重新注入文件
   }
-  await _execScript({ target: { tabId }, world, files: ["page_ops.js"] }, _INJECT_TIMEOUT_MS, "inject_timeout");
+  await _execScript({ target: { tabId }, world, files: ["page_ops.js"] }, toMs, "inject_timeout", noBad);
   _pageOpsReady.add(key);
-  const r = await inject(tabId, world, _pageCallSafe, [name, args || []]);
-  if (r && r.__po_missing__) return null;
-  return r;
+  const res2 = await _execScript({ target: { tabId }, world, func: _pageCallSafe, args: [name, args || []] }, toMs, "inject_timeout", noBad);
+  const r2 = res2 && res2[0] ? res2[0].result : null;
+  if (r2 && r2.__po_missing__) return null;
+  return r2;
 }
 // 0.15.0 跨域 iframe 可操作：主帧 + 各跨域帧的元素统一全局编号；_frameMap[tabId][globalIndex] = { frameId, local }
 const _frameMap = {};
-async function injectAt(tabId, name, args, frameId) {
+async function injectAt(tabId, name, args, frameId, opts) {
+  const o = opts || {};
+  const toMs = Number(o.timeoutMs) || _INJECT_TIMEOUT_MS;
+  const noBad = !!o.noBadMark;
   const target = frameId ? { tabId, frameIds: [frameId] } : { tabId };
   const key = _poKey(tabId, frameId, "ISOLATED");
   if (_pageOpsReady.has(key)) {
-    const res = await _execScript({ target, world: "ISOLATED", func: _pageCallSafe, args: [name, args || []] }, _INJECT_TIMEOUT_MS, "inject_timeout");
+    const res = await _execScript({ target, world: "ISOLATED", func: _pageCallSafe, args: [name, args || []] }, toMs, "inject_timeout", noBad);
     const r = res && res[0] ? res[0].result : null;
     if (!r || !r.__po_missing__) return r;
     _pageOpsReady.delete(key);
   }
-  try { await _execScript({ target, world: "ISOLATED", files: ["page_ops.js"] }, _INJECT_TIMEOUT_MS, "inject_timeout"); _pageOpsReady.add(key); } catch (_) {}
-  const res = await _execScript({ target, world: "ISOLATED", func: _pageCall, args: [name, args || []] }, _INJECT_TIMEOUT_MS, "inject_timeout");
+  try { await _execScript({ target, world: "ISOLATED", files: ["page_ops.js"] }, toMs, "inject_timeout", noBad); _pageOpsReady.add(key); } catch (_) {}
+  const res = await _execScript({ target, world: "ISOLATED", func: _pageCall, args: [name, args || []] }, toMs, "inject_timeout", noBad);
   return res && res[0] ? res[0].result : null;
 }
 function offsetTarget(target, off) {
@@ -1330,7 +1368,9 @@ async function pageSpecFor(url) {
 // 返回给模型的结果带 telemetry，step 事件带 t_observe/t_act/t_wait，真是瓶颈就能按数据改（P7）。
 let _tel = { observe_ms: 0, act_ms: 0, wait_ms: 0 };
 async function _observe(p) { const s = Date.now(); try { return await p; } finally { _tel.observe_ms += Date.now() - s; } }
-async function _act(p) { const s = Date.now(); try { return await p; } finally { _tel.act_ms += Date.now() - s; } }
+const _actTsMap = {};
+let _curOpTabId = 0;
+async function _act(p) { const s = Date.now(); try { return await p; } finally { _tel.act_ms += Date.now() - s; try { _actTsMap[Number(_curOpTabId || 0)] = Date.now(); } catch (_) {} } }
 async function _wait(ms) { const s = Date.now(); await sleep(ms); _tel.wait_ms += Date.now() - s; }
 // 页面稳定：page_ops.waitready（readyState=complete + 条件/静默窗口，Promise 返回）；页面禁止注入时退化成短 sleep
 async function settle(tabId, spec, timeoutMs) {
@@ -1338,7 +1378,8 @@ async function settle(tabId, spec, timeoutMs) {
   const bud = Math.max(60, Number(timeoutMs) || 1200);
   const sp = Object.assign({ net_idle_ms: 0, interactive: true }, spec || {});
   try {
-    const r = await _withTimeout(inject(tabId, "ISOLATED", pageFn("waitready"), [sp, bud]), bud + 2500, "inject_timeout");
+    const _inTo = Math.max(900, bud + 300);
+    const r = await _withTimeout(inject(tabId, "ISOLATED", pageFn("waitready"), [sp, bud], { timeoutMs: _inTo, noBadMark: true }), Math.max(900, bud + 500), "settle_timeout");
     _tel.wait_ms += Date.now() - s;
     return r || { ok: false };
   } catch (_) { _tel.wait_ms += Date.now() - s; return { ok: false }; }
@@ -1485,6 +1526,7 @@ let relayFails = 0;
 // verify 未变自动再探（≤1.2s）；失败自动截图（shot_fail）；snapshot pierce（chrome.debugger 读 closed shadow）；帧内元素按重要性排序并带 score。
 async function browserOp(op, a) {
   a = a || {};
+  try { const _ot = Number(a.tab_id || 0); if (_ot) _curOpTabId = _ot; } catch (_) {}
   // v0.33.0：每个动作前刷新一次后台/前台模式（缓存 1s 内复用），Options 切换后下一个动作立即生效
   try { await _envModeNow(); } catch (_) {}
   // v0.31.0 硬风控冷却预检：冷却期内拦截一切写入/动作/接口重放，仅放行只读感知与标签管理
@@ -1548,11 +1590,11 @@ async function browserOp(op, a) {
       if (_btidSub && (_PAGEJS_OPS[sop] || (sop === "wait" && sargs.network_idle !== false)) && _tabIsBad(_btidSub)) {
         r = { ok: false, error: "tab_unresponsive", timeout_scope: "tab_breaker", retryable: false, tab_id: _btidSub, message: "目标标签页刚超时无响应，批量任务已短路停止，避免后续步骤排大队。" };
       } else {
-        const _subB = sop === "open" ? (Number(sargs.timeout_ms || 8000) + 3000) : (sop === "wait" ? (Number(sargs.ms || 2000) + 5000) : 11000);
+        const _subB = sop === "open" ? (Number(sargs.timeout_ms || 8000) + 3000) : (sop === "wait" ? (Number(sargs.ms || 2000) + 4000) : 6500);
         try {
-          r = await _withTimeout(browserOp(sop, sargs), Math.min(22000, Math.max(5000, _subB)), "step_timeout");
+          r = await _withTimeout(browserOp(sop, sargs), Math.min(20000, Math.max(4500, _subB)), "step_timeout");
         } catch (_eSub) {
-          if (String((_eSub && _eSub.message) || "") === "step_timeout" && _btidSub) _markTabBad(_btidSub, 12000);
+          if (String((_eSub && _eSub.message) || "") === "step_timeout" && _btidSub && sop !== "wait") _markTabBad(_btidSub, 12000);
           r = { ok: false, error: "step_timeout", timeout_scope: "sub_step", message: "批量中第 " + (i + 1) + " 步（" + sop + "）超过子步时限已中止" };
         }
       }
@@ -1601,7 +1643,18 @@ async function browserOp(op, a) {
   const t0 = Date.now();
   let out;
   if (_stopped()) out = { ok: false, error: "运营已停止操作", stopped: true };
-  else out = await _browserOp(op, a);
+  else {
+    try { out = await _browserOp(op, a); }
+    catch (_eNav) {
+      const _mNav = String((_eNav && _eNav.message) || _eNav || '');
+      if (/Frame with ID \d+.*(removed|detached)|Execution context was destroyed|The frame was removed|Cannot find context with specified id|Inspected target navigated or closed/i.test(_mNav)) {
+        out = { ok: false, error: 'navigation_in_progress', code: 'frame_swapped', timeout_scope: 'navigation', retryable: true, tab_id: (a && a.tab_id) || null,
+                message: '页面正在跳转或刷新（旧文档已销毁，属于正常导航过程而非卡死）。请先 browser_wait(ms=800, network_idle=false) 等约 0.8 秒，再 browser_snapshot 确认新页面 URL 后继续；不要重复点击同一按钮。' };
+      } else {
+        throw _eNav;
+      }
+    }
+  }
   // v0.32.0 组件飞轮：卡点上报中心挖掘，命中已验证生效配方时自动自愈并重试原动作一次
   if ((op === "click" || op === "type" || op === "key") && out && typeof ComponentFlywheel !== "undefined" && !(a && (a.no_flywheel || a._flywheel_heal))) {
     try {
@@ -1667,8 +1720,11 @@ async function _browserOp(op, a) {
         await sleep(120);   // 等 Chrome 进入 loading 状态，避免 waitComplete 读到导航前的旧 complete 状态导致返回旧 URL
         const wc = await waitComplete(tabId, a.timeout_ms || 8000);
         const t2 = await chrome.tabs.get(tabId);
-        await settle(tabId, { quiet_ms: 80 }, 500);
+        const _stOpen1 = await settle(tabId, { quiet_ms: 80 }, 500);
         await pageFx(tabId, "done", { label: action === "back" ? "已返回上一页" : (action === "forward" ? "已前进到下一页" : "已刷新页面") });
+        if (!wc && !(_stOpen1 && _stOpen1.ok)) {
+          return { ok: false, error: "page_load_timeout", code: "page_load_timeout", timeout_scope: "navigation", retryable: true, action, wait_timed_out: true, tab: { id: t2.id, url: t2.url, title: t2.title, pendingUrl: t2.pendingUrl || "" }, message: '导航/刷新指令已下发，但页面在限时内仍未加载完成（原文档脚本可能仍在阻塞）。请先 browser_wait(ms=1200, network_idle=false) 等 1.2 秒，再 browser_snapshot 确认新页面 URL；若 URL 未变可再执行一次 browser_open(action=reload, tab_id 指定当前标签)，不要直接点击或输入。' };
+        }
         return { ok: true, action, wait_timed_out: wc ? undefined : true, tab: { id: t2.id, url: t2.url, title: t2.title, pendingUrl: t2.pendingUrl || "" } };
       }
       if (a.tab_id) {
@@ -1682,10 +1738,14 @@ async function _browserOp(op, a) {
         }
         const wc = await waitComplete(tabId, a.timeout_ms || 8000);
         const t2 = await chrome.tabs.get(tabId);
-        await settle(tabId, { quiet_ms: 80 }, 500);
+        const _stOpen2 = await settle(tabId, { quiet_ms: 80 }, 500);
         if (a.active !== false) await followTab(tabId, "页面已就绪");
         await pageFx(tabId, "start", { label: "已打开页面", thinking: true });
         await pageFx(tabId, "done", { label: "页面已就绪" });
+        const _uOk2 = !a.url || (_normUrlNoHash(String(t2.url || "")) === _normUrlNoHash(String(a.url)));
+        if (!_uOk2 || (!wc && !(_stOpen2 && _stOpen2.ok))) {
+          return { ok: false, error: "page_load_timeout", code: "page_load_timeout", timeout_scope: "navigation", retryable: true, action: "goto", wait_timed_out: true, url_matches_target: _uOk2, tab: { id: t2.id, url: t2.url, title: t2.title, pendingUrl: t2.pendingUrl || "" }, message: '页面跳转指令已下发，但目标页面尚未完成跳转/就绪（当前 URL 仍是旧页或加载超时）。请先 browser_wait(ms=1200, network_idle=false) 等 1.2 秒，再 browser_snapshot 确认 URL 是否已变为目标地址，再决定点击或重新打开；不要直接连点。' };
+        }
         return { ok: true, action: "goto", reused_tab: true, wait_timed_out: wc ? undefined : true, tab: { id: t2.id, url: t2.url, title: t2.title, pendingUrl: t2.pendingUrl || "" } };
       }
       let winId;
@@ -1723,8 +1783,12 @@ async function _browserOp(op, a) {
               }
               const wcR = await waitComplete(tidR, a.timeout_ms || 8000);
               const t2R = await chrome.tabs.get(tidR);
-              await settle(tidR, { quiet_ms: 80 }, 500);
+              const _stOpen3 = await settle(tidR, { quiet_ms: 80 }, 500);
               await followTab(tidR, "页面已就绪");
+              const _uOkR = !a.url || (_normUrlNoHash(String(t2R.url || "")) === _normUrlNoHash(String(a.url)));
+              if (!_uOkR || (!wcR && !(_stOpen3 && _stOpen3.ok))) {
+                return { ok: false, error: "page_load_timeout", code: "page_load_timeout", timeout_scope: "navigation", retryable: true, action: "goto", wait_timed_out: true, url_matches_target: _uOkR, tab: { id: t2R.id, url: t2R.url, title: t2R.title, pendingUrl: t2R.pendingUrl || "" }, message: '页面跳转指令已下发，但目标页面尚未完成跳转/就绪（当前 URL 仍是旧页或加载超时）。请先 browser_wait(ms=1200, network_idle=false) 等 1.2 秒，再 browser_snapshot 确认 URL 是否已变为目标地址，再决定点击或重新打开；不要直接连点。' };
+              }
               await pageFx(tidR, "start", { label: "已打开页面", thinking: true });
               await pageFx(tidR, "done", { label: "页面已就绪" });
               return { ok: true, action: "goto", reused_tab: true, wait_timed_out: wcR ? undefined : true, tab: { id: t2R.id, url: t2R.url, title: t2R.title, pendingUrl: t2R.pendingUrl || "", group_id: t2R.groupId } };
@@ -1753,8 +1817,12 @@ async function _browserOp(op, a) {
       } catch (_) {}
       const wcN = await waitComplete(t.id, a.timeout_ms || 8000);
       const t2 = await chrome.tabs.get(t.id);
-      await settle(t.id, { quiet_ms: 80 }, 500);   // DOM 可交互且无新节点变动即报就绪，慢图片/统计像素不再拖满超时
+      const _stOpen4 = await settle(t.id, { quiet_ms: 80 }, 500);   // DOM 可交互且无新节点变动即报就绪，慢图片/统计像素不再拖满超时
       if (a.active !== false) await followTab(t.id, "页面已就绪");
+      const _uOkN = !a.url || (_normUrlNoHash(String(t2.url || "")) === _normUrlNoHash(String(a.url)));
+      if (!_uOkN || (!wcN && !(_stOpen4 && _stOpen4.ok))) {
+        return { ok: false, error: "page_load_timeout", code: "page_load_timeout", timeout_scope: "navigation", retryable: true, wait_timed_out: true, url_matches_target: _uOkN, tab: { id: t2.id, url: t2.url, title: t2.title, pendingUrl: t2.pendingUrl || "" }, message: '新标签页已创建但目标页面尚未加载完成。请先 browser_wait(ms=1200, network_idle=false) 等 1.2 秒，再 browser_snapshot 确认页面内容后再操作。' };
+      }
       await pageFx(t.id, "start", { label: "已打开页面", thinking: true });
       await pageFx(t.id, "done", { label: "页面已就绪" });
       return { ok: true, wait_timed_out: wcN ? undefined : true, tab: { id: t2.id, url: t2.url, title: t2.title, pendingUrl: t2.pendingUrl || "", group_id: gid }, tabs_in_group: tabsInGroup, group_collapsed: collapsed || undefined };
@@ -1946,7 +2014,7 @@ async function _browserOp(op, a) {
       await settle(tabId, { quiet_ms: 60 }, 300);
       const r = await _act(fm ? injectAt(tabId, "hover", [fm.local, "", "", ""], fm.frameId)
                             : inject(tabId, "ISOLATED", pageFn("hover"), [a.index || 0, a.selector || "", a.text || "", a.near || ""]));
-      if (a.wait_ms) await _wait(Math.min(a.wait_ms, 5000)); else await settle(tabId, { quiet_ms: 120 }, 500);
+      await settle(tabId, { quiet_ms: 80 }, (Number(a.wait_ms) > 0 ? Math.min(Number(a.wait_ms), 1500) : 450));
       await pageFx(tabId, r && r.ok ? "done" : "error", { label: r && r.ok ? "已悬停" : "悬停未完成" });
       return r;
     }
@@ -2516,26 +2584,38 @@ async function runJob(job) {
   if (_jobCancelledTake(job.id)) {
     return { ok: false, error: "cancelled", cancelled: true, client_id: String(job.client_id || "") || await clientId(), ms: Date.now() - t0 };
   }
+  // v0.32.1 客户端硬超时兜底：即使单个 browserOp 内部 Promise 挂死，relayLoop 也绝不永久阻塞后续任务
   const _req = (job && job.request) || {};
   const _isBatchJob = job.kind === "browser" && (_req.op === "do" || _req.op === "batch");
   const _nSteps = Array.isArray(_req.steps) ? _req.steps.length : 1;
-  const budgetMs = _isBatchJob ? Math.min(48000, Math.max(18000, _nSteps * 4500)) : (job.kind === "browser" ? 16000 : 30000);
+  const _opB = String(_req.op || "");
+  // v0.34.1 runJob 预算与 _run_relay 服务端 cap 严格对齐（扩展预算恒小于服务端 cap 至少 4~6s，且大于各动作自身内部超时预算）
+  const budgetMs = (function () {
+    if (job.kind !== "browser") return 30000;
+    if (_isBatchJob) return Math.min(44000, Math.max(18000, _nSteps * 5000));
+    if (_opB === "open") return Math.min(23000, Math.max(15000, (Number(_req.timeout_ms) || 12000) + 5000));
+    if (_opB === "wait") { const _wIn = Math.min(15000, Math.max(0, Number(_req.ms || _req.timeout_ms || 2000) || 2000)); return Math.max(12000, _wIn + 6000); }
+    return 16000;
+  })();
   // v0.33.0：取消竞速——任务执行期间每 150ms 看一眼取消集合，命中即以 cancelled 结束（不打断已发生的 DOM 副作用，只是不再等结果）；_cancelDone 保证竞速结束后轮询循环退出，不泄漏
   let _cancelHit = false, _cancelDone = false;
-  const cancelWatch = (async () => { while (!_cancelDone) { await sleep(150); if (_cancelDone) break; if (_jobCancelledTake(job.id)) { _cancelHit = true; return { ok: false, error: "cancelled", cancelled: true }; } } })();
+  const cancelWatch = (async () => { while (!_cancelDone) { await sleep(150); if (_cancelDone) break; if (_jobCancelledTake(job.id)) { _cancelHit = true; return await _cancelResultFor(_req, t0); } } })();
   try {
-    const opP = (async () => {
-      if (job.kind === "browser") return await browserOp(job.request.op, job.request);
-      return { ok: false, error: "unknown job kind: " + job.kind };
-    })();
-    const res = await Promise.race([
-      opP,
-      cancelWatch,
-      new Promise((res) => setTimeout(() => res({ ok: false, error: "job_hard_timeout", timeout_scope: job.kind, timeout_ms: budgetMs }), budgetMs))
-    ]);
-    _cancelDone = true;
-    out = res;
-    if (_cancelHit) out = Object.assign({}, out, { ok: false, cancelled: true, error: "cancelled" });
+      const opP = (async () => {
+        if (job.kind === "browser") {
+          // v0.35.0 F8：写操作第二道闸——中心下发的幂等哈希命中且已执行过 → 直接回放首次结果，不再执行（I2）
+          const gate = await _idemCheck(job.request);
+          if (gate) return gate;
+          const r = await browserOp(job.request.op, job.request);
+          await _idemRecord(job.request, r);
+          return r;
+        }
+        return { ok: false, error: "unknown job kind: " + job.kind };
+      })();
+      const res = await Promise.race([opP, cancelWatch, new Promise((res) => setTimeout(() => res({ ok: false, error: "job_hard_timeout", code: "job_hard_timeout", timeout_scope: "job", timeout_ms: budgetMs, retryable: false }), budgetMs))]);
+      _cancelDone = true;
+      out = res;
+      if (_cancelHit) out = await _cancelResultFor(_req, t0);
   } catch (e) {
     const ec = String((e && e.code) || "");
     out = { ok: false, error: (e && e.message) || String(e), code: ec, retryable: false };
@@ -2549,11 +2629,109 @@ async function runJob(job) {
   if (!out || typeof out !== "object") out = { ok: false, error: "empty_job_result" };
   try {
     const _btj = Number(_req.tab_id || 0);
-    if (_btj && out && out.ok === false && (out.error === "job_hard_timeout" || out.code === "job_exec_timeout" || out.timeout_scope === "job" || out.error === "inject_timeout")) _markTabBad(_btj, 12000);
+    const _opBj = String(_req.op || ""); if (_btj && _opBj !== "wait" && out && out.ok === false && (out.error === "job_hard_timeout" || out.code === "job_exec_timeout")) _markTabBad(_btj, 12000);
   } catch (_) {}
   out.ms = Date.now() - t0;
   out.client_id = String(job.client_id || "") || await clientId();
   return out;
+}
+
+// v0.35.0 SPEC-002 §3.3/§4：写操作执行中被取消时，用页面真实副作用时间戳区分「点击前」与「点击后、回读前」
+async function _writeActTs(req) {
+  // 由 SW 侧 _act() 在实际派发动作（click/type/key/eval/login/drag 等）完成时打点，不依赖页面 world 注入（避开 CSP 与跨 world 隔离）
+  try {
+    const tid = Number(req && req.tab_id) || Number(_curOpTabId || 0) || await activeTabId();
+    if (!tid) return 0;
+    const ts = Number(_actTsMap[tid] || 0) || 0;
+    return ts;
+  } catch (_) { return 0; }
+}
+async function _cancelResultFor(req, jobStartTs) {
+  const isWrite = ["click", "type", "key", "do", "batch", "patch", "drag", "login", "eval"].indexOf(String((req && req.op) || "")) >= 0;
+  if (!isWrite) return { ok: false, error: "cancelled", cancelled: true };
+  const ts = await _writeActTs(req);
+  if (ts === 0 || (ts > 0 && ts < (jobStartTs || 0) - 50)) {
+    return { ok: false, error: "cancelled", cancelled: true, act_ts: ts, phase: "before_act" };
+  }
+  return { ok: false, error: "cancelled_after_send", receipt: "unknown", phase: "after_act", act_ts: ts,
+           evidence: ts < 0 ? "act_check_unavailable" : "side_effect_dispatched" };
+}
+
+// v0.35.0（SPEC-002 §2 第二道闸 / F8）：chrome.storage.local.idem = { [idem-<sha256>]: {status, result, ts} }
+// 写操作 7 天、读操作 LRU 500；中心去重失效时扩展仍保证同一幂等键只产生一次副作用。
+const _IDEM_TTL_MS = 7 * 24 * 3600 * 1000;
+async function _idemCheck(req) {
+  try {
+    const k = req && req.idem && req.idem.key;
+    if (!k || !req.idem.write) return null;
+    const o = await chrome.storage.local.get({ idem: {} });
+    const e = o.idem && o.idem[k];
+    if (e && (e.status === "confirmed" || e.status === "sent")) {
+      return Object.assign({}, (e.result && typeof e.result === "object") ? e.result : { ok: true }, { ok: !!(e.result && e.result.ok), replayed: true, idem_key: k });
+    }
+  } catch (_) {}
+  return null;
+}
+async function _idemRecord(req, r) {
+  try {
+    const k = req && req.idem && req.idem.key;
+    if (!k || !req.idem.write || !r || r.ok !== true) return;
+    const o = await chrome.storage.local.get({ idem: {} });
+    const m = o.idem || {};
+    m[k] = { status: "confirmed", result: _idemTrim(r), ts: Date.now() };
+    const keys = Object.keys(m);
+    for (const kk of keys) { if (Date.now() - (m[kk].ts || 0) > _IDEM_TTL_MS) delete m[kk]; }
+    const keep = Object.keys(m).sort((a, b) => (m[b].ts || 0) - (m[a].ts || 0)).slice(0, 500);
+    const next = {};
+    for (const kk of keep) next[kk] = m[kk];
+    await chrome.storage.local.set({ idem: next });
+  } catch (_) {}
+}
+function _idemTrim(r) {
+  const o = {};
+  for (const k of Object.keys(r || {})) {
+    if (k === "shot" || k === "image" || k === "html" || k === "telemetry" || k === "client_id" || k === "ms") continue;
+    const v = r[k];
+    o[k] = (typeof v === "string" && v.length > 2000) ? v.slice(0, 2000) : v;
+  }
+  return o;
+}
+// v0.35.0 F1：结果先落 outbox 再上传；SW 在回传前被杀，重启后按序回放（中心按迟到结果落账 → confirmed）
+const _OUTBOX_MAX = 50;
+async function _outboxPush(jobId, body) {
+  try {
+    const o = await chrome.storage.local.get({ resultOutbox: [] });
+    const q = (o.resultOutbox || []).filter((x) => x && x.job_id !== jobId);
+    q.push({ job_id: jobId, body: body, ts: Date.now(), tries: 0 });
+    await chrome.storage.local.set({ resultOutbox: q.slice(-_OUTBOX_MAX) });
+  } catch (_) {}
+}
+async function _outboxRemove(jobId) {
+  try {
+    const o = await chrome.storage.local.get({ resultOutbox: [] });
+    const q = (o.resultOutbox || []).filter((x) => x && x.job_id !== jobId);
+    await chrome.storage.local.set({ resultOutbox: q });
+  } catch (_) {}
+}
+async function _outboxFlush() {
+  let o;
+  try { o = await chrome.storage.local.get({ resultOutbox: [] }); } catch (_) { return 0; }
+  const q = o.resultOutbox || [];
+  if (!q.length) return 0;
+  let sent = 0;
+  for (const item of q) {
+    const url = "/api/ext/jobs/" + encodeURIComponent(item.job_id) + "/result";
+    try {
+      const r = await dashFetch(url, { method: "POST", body: JSON.stringify(item.body || {}), signal: AbortSignal.timeout(15000) });
+      // 2xx 已落账（含 late）→ 移除；409/400/404/410/422 是中心明确拒收（旧连接/已终结）→ 账本为准，移除；
+      // 仅网络层失败（status 0）、429 限流、5xx 服务端临时错误保留重试（绝不因 500 丢结果）。
+      if (!r || r.status === 0 || r.status === 429 || r.status >= 500) { item.tries = (item.tries || 0) + 1; }
+      else { sent++; await _outboxRemove(item.job_id); relayLog("outbox flushed " + item.job_id + " status=" + r.status); }
+    } catch (_) { item.tries = (item.tries || 0) + 1; }
+    if ((item.tries || 0) > 200 || Date.now() - (item.ts || 0) > _IDEM_TTL_MS) await _outboxRemove(item.job_id);
+  }
+  if (sent) relayLog("outbox replayed " + sent);
+  return sent;
 }
 
 // 中继日志（最近 60 条，options 页可看；SW 控制台在浏览器里不易观察）
@@ -2566,8 +2744,20 @@ async function relayLog(msg) {
   } catch (_) {}
 }
 let relayOn = false;
+// v0.35.0: dash/token/clientId change aborts in-flight long poll and reconnects with new config immediately
+let _relayEpoch = 0;
+let _relayAbort = null;
+try {
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area === "local" && (ch.dash || ch.token || ch.clientId)) {
+      _relayEpoch++;
+      if (_relayAbort) { try { _relayAbort.abort(); } catch (_) {} }
+    }
+  });
+} catch (_) {}
 function startRelayLoop() {
   if (relayOn) return;
+  try { _outboxFlush().catch(() => {}); } catch (_) {}
   let p;
   try { p = relayLoop(); } catch (_) { relayOn = false; p = null; }
   if (p && typeof p.catch === "function") {
@@ -2584,6 +2774,11 @@ async function relayLoop() {
   try {
   let cid = await clientId();
   while (relayOn) {
+    // outbox 补偿：每次长轮询前补投未确认的回执（3s 节流；网络恢复后无需重启 SW 即可落账）
+    if (Date.now() - (startRelayLoop._lastOb || 0) > 3000) {
+      startRelayLoop._lastOb = Date.now();
+      try { await _outboxFlush(); } catch (_) {}
+    }
     try { cid = await clientId(); } catch (_) { await sleep(1500); continue; }
     let wait = 3000;
     try {
@@ -2591,8 +2786,19 @@ async function relayLoop() {
       let _pp = { client_id: cid, gen: 0, conn: "" };
       try { if (typeof RuntimeAgent !== "undefined") { await RuntimeAgent.ensure(); _pp = await RuntimeAgent.pollParams(); } } catch (_) {}
       const _qs = "client_id=" + encodeURIComponent(cid) + "&wait=20" + (_pp.conn ? "&conn=" + encodeURIComponent(_pp.conn) + "&gen=" + encodeURIComponent(_pp.gen) : "");
-      const r = await dashFetch("/api/ext/jobs/next?" + _qs, { signal: AbortSignal.timeout(30000) });
-      if (r.ok && r.data && r.data.revoked) {
+      const _ep = _relayEpoch;
+      const _ac = new AbortController();
+      _relayAbort = _ac;
+      const _to = setTimeout(() => { try { _ac.abort(); } catch (_) {} }, 30000);
+      let r;
+      try {
+        r = await dashFetch("/api/ext/jobs/next?" + _qs, { signal: _ac.signal });
+      } finally {
+        clearTimeout(_to);
+        if (_relayAbort === _ac) _relayAbort = null;
+      }
+      if (_ep !== _relayEpoch) { relayFails = 0; await sleep(50); continue; }
+      if (r.data && r.data.revoked) {
         relayLog("env revoked: " + String(r.data.reason || ""));
         try { await RuntimeAgent.onRevoked(r.data); } catch (_) {}
         wait = 2000; continue;
@@ -2601,7 +2807,7 @@ async function relayLoop() {
         r.data.cancels.forEach((x) => _jobCancelSet(String((x && x.id) || x)));
         relayLog("cancel " + r.data.cancels.map((x) => String((x && x.id) || x)).join(","));
       }
-      if (r.ok && r.data && r.data.job) {
+      if (r.data && r.data.job) {
         const job = r.data.job;
         wait = 0;
         relayLog("job " + job.id + " " + job.kind + " " + (job.request && job.request.op) + " poll_ms=" + (r.ms || 0));
@@ -2617,12 +2823,17 @@ async function relayLoop() {
           try { out = await runJob(job); } finally { try { _stopWatch(); } catch (_) {} }
           relayFails = 0;
           relayLog("done " + job.id + " ok=" + (out && out.ok) + " ms=" + (out && out.ms));
+          // v0.35.0：回执带 conn/gen（中心 F6 校验：旧连接的结果拒收）；先写 outbox 再上传（F1：SW 被杀后重启回放）
+          if (_pp && _pp.conn) { out.conn = _pp.conn; out.gen = _pp.gen; }
           const _postUrl = "/api/ext/jobs/" + encodeURIComponent(job.id) + "/result";
           const _postBody = JSON.stringify(out);
+          await _outboxPush(job.id, out);
           const _pr = await dashFetch(_postUrl, { method: "POST", body: _postBody, signal: AbortSignal.timeout(15000) });
-          if (_pr && !_pr.ok && _pr.status === 0) {
-            relayLog("result post retry " + job.id);
-            await dashFetch(_postUrl, { method: "POST", body: _postBody, signal: AbortSignal.timeout(10000) }).catch(() => null);
+          if (_pr && _pr.status >= 200 && _pr.status < 300) { await _outboxRemove(job.id); }
+          else if (_pr && (_pr.status === 0 || _pr.status === 429 || _pr.status >= 500)) {
+            relayLog("result post retry (deferred) " + job.id + " status=" + _pr.status);
+          } else if (_pr && _pr.status >= 400) {
+            await _outboxRemove(job.id);   // 中心明确拒收（旧连接/已终结/参数错误）：账本为准，不重放
           }
         } catch (e) {
           await dashFetch("/api/ext/jobs/" + encodeURIComponent(job.id) + "/result", { method: "POST", body: JSON.stringify({ ok: false, error: String(e) }) });
