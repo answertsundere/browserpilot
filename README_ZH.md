@@ -147,10 +147,9 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 - **步骤账本与 CDP 终端桥**：`GET /api/ext/steps`、`GET /api/ext/steps/<id>`、`GET /api/ext/steps/summary`（含 `needs_reconcile`）、`POST /api/ext/envs/<id>/events`（companion 断网本地持久缓冲、恢复按序自动转发，终端环境恢复 `idle`）；Hub「🖥 环境矩阵」新增 unknown 步骤 KPI 与「任务步骤账本」表。
 - **速度与稳定性加固（并入 v0.33.1 + v0.34.1）**：只有真实注入超时和任务硬超时才打坏标签页熔断（装饰性 settle 超时不再误熔断）；按操作分级的客户端预算与服务端中继上限对齐（批 22–50s / open|wait 28s / 其它 22s）；`open` 四分支严格校验 URL 匹配与就绪状态（`page_load_timeout` / `frame_swapped` 标 `retryable:true`）；`cancelled` 与 `cancelled_after_send` 不当作可重试超时。
 - **接口**：`GET /api/ext/envs`、`GET /api/ext/envs/<id>`、`GET /api/ext/envs/events`、`GET /api/ext/envs/caps`；`POST /api/ext/envs/register`、`POST /api/ext/envs/<id>/action`。只存身份、标签、能力与状态（`server/runtime.db`），不存页面内容与凭据。测试：`python tests/test_v033_runtime.py`、`python tests/test_v035_reliability.py`。规格见 [specs/](specs/)（SPEC-001/002/003）。
-- **只读 IM 原语（v0.36.0 新增，SPEC-003 M3）**：`im_map`、`im_list`、`im_open`、`im_read`、`im_watch`（`POST /api/ext/im/watch` 经 `watch_set` 下发，不占任务槽）与 `im_sync`，由 JSON 规格驱动（内置 `extension/page_specs/im_demo.json`，也支持拉取中心覆盖规格并校验 `sha256`、上报 `caps.spec_versions`，版本不足返回 `E_SPEC_STALE`）。`im_map` 只返回计数不返回正文或输入值；`im_open`/`im_list` 恢复焦点与 `scrollTop`；**`im_send` 一律禁用**（`E_IM_SEND_DISABLED`），留待 M4。
+- **只读 IM 原语（v0.36.0 新增，SPEC-003 M3）**：`im_map`、`im_list`、`im_open`、`im_read`、`im_watch`（`POST /api/ext/im/watch` 经 `watch_set` 下发，不占任务槽）与 `im_sync`，由 JSON 规格驱动（内置 `extension/page_specs/im_demo.json`，也支持拉取中心覆盖规格并校验 `sha256`、上报 `caps.spec_versions`，版本不足返回 `E_SPEC_STALE`）。`im_map` 只返回计数不返回正文或输入值；`im_open`/`im_list` 恢复焦点与 `scrollTop`；`im_send` 自 v0.37.0 起按 SPEC-004 策略引擎受控开放（见下条）；`policy=off` 时返回 `E_IM_SEND_DISABLED`。
 - **IM 可靠事件通道与买家隔离**：内容脚本直接把按 `event_id` 去重的事件写入 `chrome.storage.local.imEventOutbox`（不怕 SW 被回收），SW 批量 ≤50 条上传 `/api/ext/im/events` 并按 5s→60s 退避重试，重读 storage 后只删已 ack 的 ID。中心 `im_store.db` `INSERT OR IGNORE` 去重（`?since=` 游标对账，保留 30 天），摘要二次脱敏手机号/邮箱/身份证并限长 60 字；事实卡强制带 `source_event_id`，`im/context` 按 `(env_id, peer_key)` 严格隔离。`queue_hint`/`queue_cancel` 现在会立即唤醒长轮询（不再空等 20s）。测试：`python tests/test_v036_im.py --no-browser`（去掉参数跑真 Chrome 全链路）。规格见 [specs/SPEC-003](specs/SPEC-003-im-event-protocol.md)。
-
-
+- **受控 IM 发送与策略引擎（v0.37.0 新增，SPEC-004 M4）**：`im_send` 按环境策略 `off` / `approve`（默认）/ `draft` / `auto` 受控开放（`POST /api/ext/im/policy`）；未审批或未接地数字的消息转草稿（`GET /api/ext/im/drafts` 查询，`POST /api/ext/im/approve` 批准/编辑/驳回，Hub `#im-drafts` 审批卡）。所有入口强制 `dedupe_key`，黑名单（`E_FORBIDDEN_TEXT`）、频控上限（`E_LIMIT`）、按买家隔离的数字硬值接地、与 JS 一致的脱敏 `SendReceipt.text_hash`、扩展 F8 第二道幂等闸、动作前/后分段取消纪律，以及 `POST /api/ext/im/reconcile` 真 `im_read` 对账——超时/未知键绝不盲目重发。见 `specs/SPEC-004-im-send-policy.md`。
 ### 🔌 API Sense Replay 接口重放（第 18 个工具 `browser_api`）
 - 自动记录页面自己发出的只读 XHR/fetch 模板，剔除 `Cookie`、`Authorization`、`sign`、`token` 请求头与敏感参数。
 - 替换 `page` / `pageSize` 参数按 300–3000ms 间隔重放 1–10 页，遇 `401/403`、登录跳转或非 JSON 立即熔断；响应自动脱敏。
@@ -198,6 +197,7 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 | `GET /api/ext/release`、`GET /api/ext/release/download` | 扩展自更新元数据与安装包下载 |
 | `GET/POST /api/ext/components/*` | 组件飞轮接口（`summary`/`nodes`/`recipes`/`signatures`/`reports`/`probes`/`pool`/`bundle` 查询；`report`/`probe/claim`/`probe/result`/`recipe/feedback`/`admin` 上报与管理） |
 | `GET /api/ext/envs*`、`POST /api/ext/envs/register`、`POST /api/ext/envs/<id>/action` | 运行时控制面：环境注册表、事件、能力；注册 / pause_ai / resume_ai / handover / cooldown / sync_bundle |
+| `POST /api/ext/im/send`、`GET /api/ext/im/policies` + `POST /api/ext/im/policy`、`GET /api/ext/im/drafts` + `POST /api/ext/im/approve`、`GET /api/ext/im/sends`、`POST /api/ext/im/reconcile` | 受控 IM 发送（SPEC-004 M4）：策略门禁（默认 `approve` 转草稿）、草稿批准/编辑/驳回、黑名单/频控/数字接地校验、`dedupe_key` 幂等与 `im_read` 对账 |
 | `POST /api/ext/jobs/submit`、`POST /api/ext/jobs/<id>/cancel` | 按环境派发（`target {env_id\|client_id\|tags}`、`dedupe`）并过中心闸门；取消 pending 或执行中的任务 |
 
 ---

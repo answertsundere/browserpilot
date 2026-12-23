@@ -2550,7 +2550,7 @@ async function _browserOp(op, a) {
       return await _imSyncOp(a);
     }
     case "im_send": {
-      return { ok: false, error: "E_IM_SEND_DISABLED", code: "E_IM_SEND_DISABLED", message: "SPEC-003 M4 前扩展不执行任何 IM 写操作" };
+      return await _imSendBrowserOp(a);
     }
     default:
       return { ok: false, error: "unknown op: " + op };
@@ -2664,6 +2664,58 @@ async function _imBrowserOp(op, a) {
   if (r && typeof r === "object") { r.readonly = true; r.spec_id = spec.id; r.spec_version = spec.version; }
   return r;
 }
+
+async function _imSendBrowserOp(a) {
+  a = a || {};
+  const sid = String(a.spec_id || (a.spec && a.spec.id) || "");
+  const rs = await _resolveImSpec(sid, a.spec);
+  if (!rs.ok) return rs;
+  const spec = rs.spec;
+  if (!spec.input || !spec.input.selector) return { ok: false, error: "E_NO_INPUT", code: "E_NO_INPUT", retryable: false };
+  const tabId = Number(a.tab_id || 0) || await activeTabId();
+  if (!tabId) return { ok: false, error: "no_tab", code: "no_tab" };
+  let tab = null; try { tab = await chrome.tabs.get(tabId); } catch (_) {}
+  if (!tab) return { ok: false, error: "tab_gone", code: "tab_gone" };
+  if (!specMatches(spec, tab.url || "")) return { ok: false, error: "E_FRAME", code: "E_FRAME", message: "当前标签 URL 不匹配规格 " + spec.id, spec_id: spec.id };
+  // 写操作 URL 二次白名单校验：urlAllow 存在时当前 URL 必须命中（防在不预期页面发送）
+  if (Array.isArray(spec.input.urlAllow) && spec.input.urlAllow.length) {
+    const okU = spec.input.urlAllow.some((u) => { try { return new RegExp(u).test(tab.url || ""); } catch (_) { return false; } });
+    if (!okU) return { ok: false, error: "E_URL_NOT_ALLOWED", code: "E_URL_NOT_ALLOWED", url: String(tab.url || "").slice(0, 120) };
+  }
+  const st = await chrome.storage.local.get({ envId: "" });
+  const frameId = Number(a.frame_id || 0) || 0;
+  const payload = Object.assign({}, a, {
+    spec, spec_id: spec.id, spec_version: spec.version,
+    env_id: String(a.env_id || st.envId || ""), peer_key: String(a.peer_key || ""),
+    text: String(a.text == null ? "" : a.text), tab_id: tabId, frame_id: frameId
+  });
+  const toMs = 26000;   // 预算阶梯：页面 open<=12s + confirm<=12s (<25s) < SW toMs 26s < runJob budgetMs 28s < 中心 wait_s 32s
+  const target = frameId ? { tabId, frameIds: [frameId] } : { tabId };
+  try { await _execScript({ target, world: "ISOLATED", files: ["im_engine.js", "page_ops.js"] }, Math.max(_INJECT_TIMEOUT_MS, 6000), "inject_timeout", true); }
+  catch (e) { return { ok: false, error: (e && e.code) || "inject_failed", code: (e && e.code) || "inject_failed", retryable: true }; }
+  let r = null;
+  try {
+    const res = await _withTimeout(chrome.scripting.executeScript({ target, world: "ISOLATED", func: _imPageRun, args: ["im_send", payload] }), toMs, "im_send_timeout");
+    r = res && res[0] ? res[0].result : null;
+  } catch (e) {
+    // executeScript 超时/异常：若页面已经写过锚点（发过动作），绝不能返回 retryable 普通错误，统一标 unknown 防重发
+    let act = null;
+    try { const s2 = await chrome.storage.local.get({ imSendAct: {} }); act = (s2.imSendAct || {})[String(payload._job_id || "")]; } catch (_) {}
+    if (act && act.ts > 0 && act.state !== "not_sent") {
+      return act.result || { ok: false, error: "E_UNKNOWN", code: "E_UNKNOWN", unknown: true, retryable: false,
+        receipt: { state: "unknown", text_hash: act.text_hash || "", chars: act.chars || 0, at: Math.floor(Date.now() / 1000), evidence: "sw_script_timeout_after_anchor" } };
+    }
+    const c = String((e && e.code) || "im_send_failed");
+    return { ok: false, error: c, code: c, timeout_scope: "op", retryable: c === "im_send_timeout", spec_id: spec.id };
+  }
+  if (!r || typeof r !== "object") {
+    return { ok: false, error: "E_UNKNOWN", code: "E_UNKNOWN", unknown: true, retryable: false,
+      receipt: { state: "unknown", evidence: "empty_page_result_after_im_send" } };
+  }
+  r.spec_id = spec.id; r.spec_version = spec.version;
+  return r;
+}
+
 async function _imSyncOp(a) {
   a = a || {};
   const st = await chrome.storage.local.get({ envId: "", imSyncCursor: 0 });
@@ -2805,7 +2857,21 @@ try {
 // 取消信号同时走两条路：① 当前任务执行期间并行跑一次 jobs/next?wait=0 快速轮询（下方 relayLoop 的 _watchCancelWhile），
 // ② runJob 内部每 150ms 检查一次取消集合并与任务 Promise 竞速，所以长动作（wait/批量/网络等待）也能被中途打断。
 const _jobCancelled = new Set();
-function _jobCancelSet(id) { try { _jobCancelled.add(String(id)); } catch (_) {} }
+function _jobCancelSet(id) {
+  try {
+    const k = String(id);
+    _jobCancelled.add(k);
+    if (k && k !== "undefined") {
+      chrome.storage.local.get({ imSendCancel: {} }).then((r) => {
+        const m = Object.assign({}, r.imSendCancel || {});
+        m[k] = Date.now();
+        const ks = Object.keys(m);
+        if (ks.length > 200) { ks.sort((a, b) => (m[a] || 0) - (m[b] || 0)); for (const old of ks.slice(0, ks.length - 200)) delete m[old]; }
+        chrome.storage.local.set({ imSendCancel: m }).catch(() => {});
+      }).catch(() => {});
+    }
+  } catch (_) {}
+}
 function _jobCancelledTake(id) { const k = String(id); if (_jobCancelled.has(k)) { _jobCancelled.delete(k); return true; } return false; }
 // 任务执行期间的取消观察者：并行于 runJob 跑，发现本任务的取消标记后立即触发 _onJobCancelled
 function _watchCancelWhile(jobId, pollParams, trigger) {
@@ -2841,7 +2907,7 @@ async function runJob(job) {
     return { ok: false, error: "cancelled", cancelled: true, client_id: String(job.client_id || "") || await clientId(), ms: Date.now() - t0 };
   }
   // v0.32.1 客户端硬超时兜底：即使单个 browserOp 内部 Promise 挂死，relayLoop 也绝不永久阻塞后续任务
-  const _req = (job && job.request) || {};
+  const _req = Object.assign({}, (job && job.request) || {}, { _job_id: String((job && job.id) || (job && job.request && job.request._job_id) || '') });
   const _isBatchJob = job.kind === "browser" && (_req.op === "do" || _req.op === "batch");
   const _nSteps = Array.isArray(_req.steps) ? _req.steps.length : 1;
   const _opB = String(_req.op || "");
@@ -2851,7 +2917,8 @@ async function runJob(job) {
     if (_isBatchJob) return Math.min(44000, Math.max(18000, _nSteps * 5000));
     if (_opB === "open") return Math.min(23000, Math.max(15000, (Number(_req.timeout_ms) || 12000) + 5000));
     if (_opB === "wait") { const _wIn = Math.min(15000, Math.max(0, Number(_req.ms || _req.timeout_ms || 2000) || 2000)); return Math.max(12000, _wIn + 6000); }
-    if (_opB === "im_list") return 38000;   // v0.36.0：im_list 虚拟列表最多 80 页滚动 + 稳定等待，服务端 invoke 等待 35s
+    if (_opB === "im_list") return 38000;
+    if (_opB === "im_send") return 28000;   // v0.36.0：im_list 虚拟列表最多 80 页滚动 + 稳定等待，服务端 invoke 等待 35s
     if (_opB.indexOf("im_") === 0) return 20000;
     return 16000;
   })();
@@ -2864,7 +2931,7 @@ async function runJob(job) {
           // v0.35.0 F8：写操作第二道闸——中心下发的幂等哈希命中且已执行过 → 直接回放首次结果，不再执行（I2）
           const gate = await _idemCheck(job.request);
           if (gate) return gate;
-          const r = await browserOp(job.request.op, job.request);
+          const r = await browserOp(job.request.op, _opB === "im_send" ? _req : job.request);
           await _idemRecord(job.request, r);
           return r;
         }
@@ -2905,6 +2972,25 @@ async function _writeActTs(req) {
   } catch (_) { return 0; }
 }
 async function _cancelResultFor(req, jobStartTs) {
+  if (String((req && req.op) || "") === "im_send") {
+    let entry = null;
+    try {
+      const r = await chrome.storage.local.get({ imSendAct: {} });
+      entry = (r.imSendAct || {})[String((req && req._job_id) || "")] || null;
+    } catch (_) {}
+    // 明确「尚未派发发送动作」的状态（writing 锚点尚未落/not_sent 已恢复）：一律 before_act，不抹 composer 原值语义
+    if (!entry || !(entry.ts > 0) || entry.state === "not_sent") {
+      return { ok: false, error: "cancelled", cancelled: true, phase: "before_act" };
+    }
+    if (entry.result && typeof entry.result === "object") return entry.result;
+    return {
+      ok: false, error: "cancelled_after_send", code: "E_UNKNOWN", error_code: "E_UNKNOWN",
+      cancelled: true, cancelled_after_send: true, unknown: true, phase: "after_act",
+      act_ts: entry.ts,
+      receipt: { state: "unknown", text_hash: entry.text_hash || "", chars: Number(entry.chars) || 0,
+                 at: Math.floor(Date.now() / 1000), message_id: null, evidence: "send_dispatched_cancel_before_receipt" }
+    };
+  }
   const isWrite = ["click", "type", "key", "do", "batch", "patch", "drag", "login", "eval"].indexOf(String((req && req.op) || "")) >= 0;
   if (!isWrite) return { ok: false, error: "cancelled", cancelled: true };
   const ts = await _writeActTs(req);

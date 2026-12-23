@@ -31,7 +31,7 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.36.0"
+VERSION = "0.37.0"
 CFG_FILE = os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",
@@ -202,6 +202,10 @@ class _Jobs:
             j["status"] = "timeout"
         try:
             _runtime_store.step_transition(jid, "unknown", reason="job_timeout")   # I3：超时 ≠ 失败
+            _to_r = {"ok": False, "error": "timeout", "code": "job_timeout", "unknown": True, "receipt": {"state": "unknown"}}
+            if j.get("idem") is not None:
+                _runtime_store.idem_finish_by_job(jid, _to_r, False)               # 超时：五元组幂等状态 inflight -> unknown（保留键，防盲重发）
+            _im_policy.on_job_finished(jid, _to_r, "unknown")
         except Exception as _e:
             sys.stderr.write("[runtime_store] timeout transition failed for %s: %r\n" % (jid, _e))
         return {"ok": False, "error": "timeout", "code": "job_timeout", "timeout_scope": "job", "retryable": False,
@@ -225,6 +229,10 @@ class _Jobs:
                 _runtime_store.idem_finish(j["idem"], j["id"], res, ok)
         except Exception as _e:
             sys.stderr.write("[runtime_store] _finish ledger write failed for %s: %r\n" % (j.get("id"), _e))
+        try:
+            _im_policy.on_job_finished(j.get("id"), res, j.get("step_status"))
+        except Exception:
+            pass
 
     def complete(self, jid, result):
         if isinstance(result, dict):
@@ -365,6 +373,10 @@ class _Jobs:
                                              ok=bool(isinstance(result, dict) and result.get("ok")), after_restart=False)
                 except Exception:
                     pass
+                try:
+                    _im_policy.on_job_finished(jid, result, (_runtime_store.step_get(jid) or {}).get("status"))
+                except Exception:
+                    pass
                 return True
             st = _runtime_store.step_get(jid)
             if not st or st.get("status") != "unknown":
@@ -380,6 +392,10 @@ class _Jobs:
                                                late_by_s=max(0.0, time.time() - float(st.get("updated") or st.get("created") or time.time())))
                 _runtime_store.idem_finish_by_job(jid, _res_for_step(res, final), ok and final in ("confirmed", "completed") and _runtime_store.receipt_state(res) not in ("unknown", "typed"))
                 _runtime_store.env_event(st.get("env_id"), "late_result", job_id=jid, ok=ok, after_restart=True)
+            except Exception:
+                pass
+            try:
+                _im_policy.on_job_finished(jid, result, final)
             except Exception:
                 pass
             return True
@@ -401,6 +417,8 @@ def _step_final_for(res, write):
     # 点击发送后、回读前取消：动作可能已发生 → step completed + receipt unknown（对账），绝不当作 failed 释放幂等键重发
     if res.get("error") == "cancelled_after_send" or (_result_is_cancelled(res) and rcpt in ("unknown", "typed")):
         return "completed"
+    if res.get("unknown") or rcpt in ("unknown", "typed"):
+        return "unknown"
     return "cancelled" if _result_is_cancelled(res) else ("confirmed" if (ok and write) else ("completed" if ok else "failed"))
 
 
@@ -427,8 +445,10 @@ except Exception:
     _RUNTIME_RECOVERY = {}
 # v0.36.0 只读 IM 事件仓（SPEC-003 M3）：独立 SQLite 库，只存会话摘要/事实卡/事件游标，不存消息正文与凭据；im_send 在 M4 前中心侧同样拒绝。
 import im_store as _im_store
+import im_policy as _im_policy
 _im_store.configure(os.environ.get("BP_IM_STORE_DB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "im_store.db"))
 _im_store.bind(jobs=JOBS, runtime_store=_runtime_store)
+_im_policy.bind(jobs=JOBS, runtime_store=_runtime_store)
 
 
 def _wake_jobs_for_controls():
@@ -3641,7 +3661,7 @@ def handle_get(handler, p, qs):
         return _sen_eng.handle_get(handler, p, qs)
     q = lambda k, d=None: (qs.get(k, [d])[0] if qs.get(k) else d)  # noqa: E731
     if p.startswith("/api/ext/im/"):
-        return _im_store.handle_get(handler, p, qs)   # v0.36.0 SPEC-003 只读 IM 事件仓（已过 origin guard）
+        return (_im_store.handle_get(handler, p, qs) or _im_policy.handle_get(handler, p, qs))   # SPEC-003 只读 IM + SPEC-004 策略/草稿/发送台账
     if p.startswith("/api/ext/envs") or p.startswith("/api/ext/steps"):
         return _runtime_store.handle_get(handler, p, qs)
     if p.startswith("/api/ext/components/"):
@@ -3901,7 +3921,7 @@ def handle_post(handler, p, body):
         except Exception as exc:
             return _send_json(handler, {"ok": False, "error": str(exc)[:200]}, code=400)
     if p.startswith("/api/ext/im/"):
-        return _im_store.handle_post(handler, p, body)
+        return (_im_store.handle_post(handler, p, body) or _im_policy.handle_post(handler, p, body))
     if p.startswith("/api/ext/envs") or p.startswith("/api/ext/steps"):
         return _runtime_store.handle_post(handler, p, body)
     if p.startswith("/api/ext/components/"):
@@ -4126,11 +4146,20 @@ def handle_post(handler, p, body):
         elif cid_out:
             # v0.33.0：即使没写 target，按 client_id 命中已注册环境时同样过闸门（暂停/冷却/人工接管中禁止写操作）
             env = _runtime_store.env_by_client(cid_out)
+        _req0 = body.get("request") if isinstance(body.get("request"), dict) else {}
+        _op_im_guard = str(_req0.get("op") or body.get("op") or (job.get("kind") if job.get("kind") == "im_send" else ""))
+        if _op_im_guard == "im_send":   # v0.37.0 SPEC-004：jobs/submit 的 im_send 也强制走策略引擎（绝不直派绕过策略）
+            _m_im = dict(_req0)
+            for _k_im in ("dedupe_key", "text", "peer_key", "spec_id", "spec", "policy", "grounding", "limits", "allow_burst", "timeout", "account_id", "target"):
+                if _k_im in body and body[_k_im] is not None:
+                    _m_im[_k_im] = body[_k_im]
+            if not _m_im.get("dedupe_key"):
+                _m_im["dedupe_key"] = str(body.get("dedupe") or "")[:120]
+            if not _m_im.get("env_id") and env is not None:
+                _m_im["env_id"] = env.get("env_id")
+            _out_im, _code_im = _im_policy.handle_send(_m_im)
+            return _send_json(handler, _out_im, code=_code_im)
         if env is not None:
-            _req0 = body.get("request") if isinstance(body.get("request"), dict) else {}
-            _op_im_guard = str(_req0.get("op") or "")
-            if _op_im_guard == "im_send":   # v0.36.0 SPEC-003：M4 前中心侧同样拒绝一切 im_send 派单（与 /api/ext/im/invoke 一致）
-                return _send_json(handler, {"ok": False, "error": "E_IM_SEND_DISABLED", "code": "E_IM_SEND_DISABLED", "message": "M3 仅开放只读 IM 原语；im_send 属于 M4（v0.37.0）"}, code=403)
             _sid = body.get("spec_id") or _req0.get("spec_id") or None           # v0.36.0：IM 原语的 spec_id 允许写在 request 内
             _smin = body.get("spec_min_version")
             if _smin is None and _sid and str(_req0.get("op") or "").startswith("im_"):

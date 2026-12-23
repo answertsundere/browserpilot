@@ -770,6 +770,11 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
         <tbody id="im-body"><tr><td colspan="6" style="padding:10px">暂无 IM 事件</td></tr></tbody>
       </table></div>
     </div>
+    <div class="card" id="im-send-card" style="padding:14px;margin-bottom:14px">
+      <b style="font-size:14px">✉️ IM 发送审批与策略（M4 · SPEC-004，v0.37.0）<span id="im-draft-count" class="sub" style="margin-left:6px"></span></b>
+      <div class="sub" style="margin-top:2px">默认策略为 approve（草稿待人工审批后才发送）；policy=off 一律拒绝；数字接地/黑名单/限速/突发合并与未知结果对账由中心策略引擎把关。</div>
+      <div id="im-drafts" style="font-size:12px;margin-top:8px">暂无待审草稿</div>
+    </div>
     <div class="card" style="padding:14px">
       <b style="font-size:14px">🕒 最近环境事件</b>
       <div id="env-events" style="font-size:12px;line-height:1.8;margin:8px 0;color:var(--sub,#64748b)"></div>
@@ -872,7 +877,64 @@ async function loadEnvs(){{
         '<td style="padding:6px"><span class="tag">'+esc(x.kind||'')+'</span></td><td style="padding:6px">'+esc(x.summary||'')+'</td></tr>').join('');
     }}
   }} catch(_){{}}
+  try {{
+    // v0.37.0 SPEC-004：IM 草稿审批面板（纯文本 textContent/esc 渲染，无 innerHTML 拼接未转义字段）
+    const dl = await jget('/api/ext/im/drafts?status=pending&limit=20').catch(()=>null);
+    const dbox = $('#im-drafts'); const dc = $('#im-draft-count');
+    const drafts = (dl && dl.ok && Array.isArray(dl.drafts)) ? dl.drafts : [];
+    if(dc) dc.textContent = '· ' + drafts.length + ' 条待审';
+    if(dbox){{
+      if(!drafts.length){{ dbox.textContent = '暂无待审草稿（默认策略 approve：所有 im_send 都会先落草稿）'; }}
+      else {{
+        dbox.textContent = '';
+        drafts.forEach(d => {{
+          const row = document.createElement('div');
+          row.style.cssText = 'border:1px solid rgba(148,163,184,.3);border-radius:8px;padding:8px;margin-bottom:8px';
+          const head = document.createElement('div');
+          head.style.cssText = 'color:var(--sub,#64748b);margin-bottom:4px';
+          head.textContent = escShort(d.draft_id) + ' · env=' + (d.env_id||'') + ' · peer=' + (d.peer_key||'') + ' · 原因=' + (d.reason||'');
+          const body = document.createElement('div');
+          body.style.cssText = 'white-space:pre-wrap;margin-bottom:6px;font-size:13px';
+          body.textContent = d.text || d.summary || '';
+          const bar = document.createElement('div');
+          bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+          const mkBtn = (label, fn) => {{
+            const b = document.createElement('button');
+            b.className = 'btn'; b.style.cssText = 'padding:4px 10px;font-size:12px;cursor:pointer';
+            b.textContent = label;
+            b.onclick = fn;
+            return b;
+          }};
+          bar.appendChild(mkBtn('批准发送', async () => {{
+            const r = await jpost('/api/ext/im/approve', {{draft_id: d.draft_id, decision: 'approve'}});
+            toast(r && (r.ok || r.drafted) ? ('草稿结果：' + (r.status || 'dispatched')) : ('发送未确认：' + ((r && (r.code || r.error)) || 'error')));
+            if (typeof loadEnvs === 'function') loadEnvs();
+          }}));
+          bar.appendChild(mkBtn('编辑后发送', async () => {{
+            const ta = document.createElement('textarea');
+            ta.value = body.textContent; ta.style.cssText = 'width:100%;min-height:64px;margin-bottom:6px;font-size:12px';
+            if (row.querySelector('textarea')) return;
+            row.insertBefore(ta, bar);
+            const okB = mkBtn('确认编辑发送', async () => {{
+              const r = await jpost('/api/ext/im/approve', {{draft_id: d.draft_id, decision: 'edit', text: ta.value}});
+              toast(r && (r.ok || r.drafted) ? ('编辑草稿结果：' + (r.status || 'dispatched')) : ('编辑发送未确认：' + ((r && (r.code || r.error)) || 'error')));
+              if (typeof loadEnvs === 'function') loadEnvs();
+            }});
+            bar.insertBefore(okB, bar.firstChild);
+          }}));
+          bar.appendChild(mkBtn('驳回', async () => {{
+            const r = await jpost('/api/ext/im/approve', {{draft_id: d.draft_id, decision: 'reject'}});
+            toast(r && r.ok ? '已驳回草稿' : ('驳回失败：' + ((r && r.error) || '')));
+            if (typeof loadEnvs === 'function') loadEnvs();
+          }}));
+          row.appendChild(head); row.appendChild(body); row.appendChild(bar);
+          dbox.appendChild(row);
+        }});
+      }}
+    }}
+  }} catch(_){{}}
 }}
+function escShort(s){{ return String(s||'').slice(0,12); }}
 function envSelAll(on){{ document.querySelectorAll('.env-sel').forEach(c=>c.checked=on); }}
 async function envActSelected(){{
   const ids = Array.from(document.querySelectorAll('.env-sel:checked')).map(c=>c.value);

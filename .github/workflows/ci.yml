@@ -22,7 +22,7 @@ jobs:
             node --check "$f"
           done
       - name: Syntax check Python
-        run: python -c "import ast,pathlib;[ast.parse(p.read_text('utf-8')) for p in [pathlib.Path('server/ext_api.py'), pathlib.Path('server/standalone.py'), pathlib.Path('server/artifact_studio.py'), pathlib.Path('server/hub_studio.py'), pathlib.Path('server/skill_engine.py'), pathlib.Path('server/sentinel.py'), pathlib.Path('server/component_hub.py'), pathlib.Path('server/runtime_store.py'), pathlib.Path('server/im_store.py'), pathlib.Path('evolve/distill.py'), pathlib.Path('build.py')]]"
+        run: python -c "import ast,pathlib;[ast.parse(p.read_text('utf-8')) for p in [pathlib.Path('server/ext_api.py'), pathlib.Path('server/standalone.py'), pathlib.Path('server/artifact_studio.py'), pathlib.Path('server/hub_studio.py'), pathlib.Path('server/skill_engine.py'), pathlib.Path('server/sentinel.py'), pathlib.Path('server/component_hub.py'), pathlib.Path('server/runtime_store.py'), pathlib.Path('server/im_store.py'), pathlib.Path('server/im_policy.py'), pathlib.Path('evolve/distill.py'), pathlib.Path('build.py')]]"
       - name: Build & zero-leak audit
         run: python build.py
       - name: Unit & server tests
@@ -33,3 +33,4 @@ jobs:
           python tests/test_v033_runtime.py --no-browser
           python tests/test_v035_reliability.py --no-browser
           python tests/test_v036_im.py --no-browser
+          python tests/test_v037_im_send.py --no-browser

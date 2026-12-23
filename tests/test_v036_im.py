@@ -49,7 +49,7 @@ import ext_api  # noqa: E402
 
 ORIG = "chrome-extension://" + "a" * 32
 CAPS = {"extension_version": "0.36.0", "protocol_version": 3,
-        "tools": ["snapshot", "extract", "open", "wait", "click", "im_map", "im_list", "im_open", "im_read", "im_sync"],
+        "tools": ["snapshot", "extract", "open", "wait", "click", "im_map", "im_list", "im_open", "im_read", "im_sync", "im_send"],
         "spec_versions": {"SPEC-001": 1, "SPEC-002": 1, "SPEC-003": 1, "im_demo": 1}, "persistent_outbox": True, "transports": ["extension"]}
 SPEC_V1 = json.loads(pathlib.Path(os.path.join(EXT_DIR, "page_specs", "im_demo.json")).read_text(encoding="utf-8"))
 
@@ -152,10 +152,14 @@ def test_unit(tmp_dir):
         st, b = http_json(base, "/api/ext/im/peers?env_id=env-im")
         check("U17 peers derived from events", st == 200 and any(p["peer_key"] == "p1" for p in b["peers"]), b)
         # invoke refusals
+        # v0.37.0 SPEC-004 契约演进：im_send 默认 policy=approve 转待审批草稿；policy=off 仍一律 403 E_IM_SEND_DISABLED
+        st_p, _bp = http_json(base, "/api/ext/im/policy", {"env_id": "env-im", "mode": "off"}, origin=ORIG)
+        check("U18a set policy off", st_p == 200 and _bp.get("policy", {}).get("mode") == "off", (st_p, _bp))
         st, b = http_json(base, "/api/ext/im/invoke", {"op": "im_send", "target": {"env_id": "env-im"}, "spec_id": "im_demo", "peer_key": "p1", "text": "hi", "dedupe_key": "k"}, origin=ORIG)
-        check("U18 im_send -> 403 E_IM_SEND_DISABLED", st == 403 and b.get("error") == "E_IM_SEND_DISABLED", b)
+        check("U18 im_send policy=off still 403 E_IM_SEND_DISABLED", st == 403 and b.get("error") == "E_IM_SEND_DISABLED", b)
         st, b = http_json(base, "/api/ext/jobs/submit", {"kind": "browser", "target": {"env_id": "env-im"}, "request": {"op": "im_send", "peer_key": "p1", "text": "hi"}}, origin=ORIG)
-        check("U18b jobs/submit im_send -> 403 E_IM_SEND_DISABLED (never queued)", st == 403 and b.get("error") == "E_IM_SEND_DISABLED" and not b.get("job_id"), (st, b))
+        check("U18b jobs/submit im_send policy=off -> 403 E_IM_SEND_DISABLED (never queued)", st == 403 and b.get("error") == "E_IM_SEND_DISABLED" and not b.get("job_id"), (st, b))
+        http_json(base, "/api/ext/im/policy", {"env_id": "env-im", "mode": "approve"}, origin=ORIG)
         st, b = http_json(base, "/api/ext/im/invoke", {"op": "im_watch", "target": {"env_id": "env-im"}}, origin=ORIG)
         check("U19 im_watch -> 400 E_USE_WATCH_ENDPOINT", st == 400 and b.get("error") == "E_USE_WATCH_ENDPOINT", b)
         st, b = http_json(base, "/api/ext/im/invoke", {"op": "bogus", "target": {"env_id": "env-im"}}, origin=ORIG)

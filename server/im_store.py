@@ -260,6 +260,33 @@ def validate_spec(spec):
     priv = clean.get("privacy")
     if priv is not None and not isinstance(priv, dict):
         return None, "spec.privacy must be an object"
+    inp = clean.get("input")
+    if inp is not None:
+        if not isinstance(inp, dict):
+            return None, "spec.input must be an object"
+        if inp.get("selector") is not None and not str(inp.get("selector") or "").strip():
+            return None, "spec.input.selector must be a non-empty string when set"
+        if inp.get("mode") is not None and inp.get("mode") not in ("auto", "contenteditable", "input", "textarea"):
+            return None, "spec.input.mode must be auto|contenteditable|input|textarea"
+        if inp.get("send") is not None:
+            sv = str(inp.get("send") or "")
+            if sv != "enter" and not sv.startswith("button:"):
+                return None, "spec.input.send must be 'enter' or 'button:<selector>'"
+            if sv.startswith("button:") and not sv[7:].strip():
+                return None, "spec.input.send button selector is empty"
+        cf = inp.get("confirm")
+        if cf is not None:
+            if not isinstance(cf, dict):
+                return None, "spec.input.confirm must be an object"
+            if cf.get("strategy") is not None and cf.get("strategy") not in ("last_outgoing_contains", "composer_cleared"):
+                return None, "spec.input.confirm.strategy must be last_outgoing_contains|composer_cleared"
+            for nk in ("stableMs", "timeoutMs"):
+                if cf.get(nk) is not None:
+                    try:
+                        if float(cf[nk]) < 0:
+                            return None, "spec.input.confirm.%s must be >= 0" % nk
+                    except Exception:
+                        return None, "spec.input.confirm.%s must be a number" % nk
     return clean, None
 
 
@@ -722,8 +749,9 @@ def invoke_primitive(body):
     body = body if isinstance(body, dict) else {}
     op = str(body.get("op") or "")
     if op == "im_send":
-        return {"ok": False, "error": "E_IM_SEND_DISABLED", "code": "E_IM_SEND_DISABLED",
-                "message": "M3 仅开放只读 IM 原语；im_send 属于 M4（v0.37.0）。"}, 403
+        # v0.37.0 SPEC-004：im_send 统一委托策略引擎（含策略四模式、黑名单、limits、接地、幂等五元组、对账）
+        import im_policy
+        return im_policy.handle_send(body)
     if op == "im_watch":
         return {"ok": False, "error": "E_USE_WATCH_ENDPOINT", "code": "E_USE_WATCH_ENDPOINT",
                 "message": "im_watch 是订阅控制（走 watch_set），请调用 POST /api/ext/im/watch，不占任务槽。"}, 400

@@ -1,7 +1,7 @@
 # SPEC-003 — IM 事件协议：归一化模型、规格与适配器边界、可靠事件通道
 
 状态：M0 规格稿 v1（2026-12-23）；只读原语与事件通道已在 v0.36.0 实现。上游：`SPEC-001`（身份/门禁）、`SPEC-002`（状态机/回执）。
-实现目标（版本顺延见 CONTEXT.md §7：M2 实际发布为 v0.35.0）：v0.36.0（只读：`im_map/list/open/read/watch/sync`）→ v0.37.0（`im_send` + 策略）→ v0.38.0（平台专项）。行号取自开源仓提交 `d930836`，函数名为权威。
+实现目标：v0.34.0（只读：`im_map/list/open/read/watch/sync`）→ v0.35.0（`im_send` + 策略）→ v0.36.0（平台专项）。行号取自开源仓提交 `d930836`，函数名为权威。
 
 ## 1. 目标 / 非目标
 
@@ -57,7 +57,7 @@ SendReceipt（见 SPEC-002 §6）
 
 ```json
 {
-  "id": "im_1688", "label": "1688 询价", "kind": "im", "version": 1, "min_extension": "0.36.0",
+  "id": "im_1688", "label": "1688 询价", "kind": "im", "version": 1, "min_extension": "0.34.0",
   "urlPattern": "air\\.1688\\.com|work\\.1688\\.com",
   "frame": { "selector": "iframe[src*='wangwang']", "waitFor": "body" },
   "list": {
@@ -131,7 +131,7 @@ CREATE TABLE todos ( id INTEGER PRIMARY KEY, env_id, peer_key, reason, question,
 
 ## 8. 数据边界
 
-- IM 正文、`Event.summary` 原文不进入 `fixtures/`、`trace-*.jsonl`、飞轮池、共享墙；`needs_human` 推送只带 `question` + 裁剪图（继承 团队版中继协议的隐私规则）。
+- IM 正文、`Event.summary` 原文不进入 `fixtures/`、`trace-*.jsonl`、飞轮池、共享墙；`needs_human` 推送只带 `question` + 裁剪图（继承 `fleet-protocol.md:29,46`）。
 - 规格里 `privacy.redact` 在 `im_list/im_read` 返回前执行；`forbidSelectors` 命中的元素不进快照。
 - 保留期：事件 30 天、事实卡 180 天、`raw_hint` 不持久化。
 
@@ -143,10 +143,14 @@ CREATE TABLE todos ( id INTEGER PRIMARY KEY, env_id, peer_key, reason, question,
 - V4 只读性：`im_map/list/open/read/watch/sync` 执行前后页面 `document.activeElement`、输入框内容、网络 POST 计数均不变。
 - V5 `im_send`（mock）：正常 → `receipt=sent`；点击后 SW 被杀 → F1 路径；重复键 → `replayed`；`limits` 超限 → `E_LIMIT`。
 - V6 隔离：V7 验收中的「A 的价格不出现在 B 上下文」。
-- V7 `im_map` 对真实 1688 只读测绘产出 `im_1688.json` 草稿（零点击零输入，仅在一台已登录卖家号的终端浏览器上）。
+- V7 `im_map` 对真实 1688 只读测绘产出 `im_1688.json` 草稿（零点击零输入，仅 `.122` 或 171 终端已登录卖家号的浏览器）。
 
 ## 10. 开放问题
 
 - Q1 `im_watch` 在后台标签被 Chrome 节流（定时器 ≥ 1 s）是否影响 ≤ 2 s 目标；必要时后台模式要求 `background_capture` 终端或 `chrome.tabs` 激活一次。
 - Q2 WhatsApp Web 的 `message_id` 无稳定属性时适配器方案（读取 React fiber key 是否违反「不读页面内存」纪律）。
 - Q3 事实卡是否需要多买家合并（同一买家多账号）—— 首版不合并。
+
+## 变更记录
+
+- `v2 · 2026-12-23 · im_send 由 M3 硬拒绝转为 M4 策略门禁开放（默认策略 approve，详见 SPEC-004）；E_IM_SEND_DISABLED 仅在策略 off 等情形返回；V5 验收细则指向 SPEC-004 §8 · 承接 M4（v0.37.0）实现`

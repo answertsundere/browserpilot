@@ -1,0 +1,86 @@
+{
+  "id": "im_send",
+  "label": "通用 IM 发送规格（SPEC-004 契约；URL 限定 demo/localhost，真站按 SPEC-003/004 下发）",
+  "kind": "im",
+  "version": 1,
+  "min_version": 1,
+  "min_extension": "0.37.0",
+  "urlPattern": "127\\.0\\.0\\.1|localhost",
+  "list": {
+    "item": ".conv-item",
+    "peerKey": {
+      "strategy": "attr",
+      "attr": "data-peer",
+      "adapter": null
+    },
+    "name": ".conv-name",
+    "unread": ".unread",
+    "last": ".last-msg",
+    "pinned": ".is-pinned",
+    "virtualized": true,
+    "scroll": {
+      "container": ".conv-list",
+      "step": 600,
+      "stableMs": 80,
+      "maxPages": 80
+    }
+  },
+  "thread": {
+    "bubble": ".msg",
+    "fromMe": "self:.mine",
+    "text": ".msg-text",
+    "peer": {
+      "selector": ".thread-head",
+      "attr": "data-peer"
+    },
+    "messageId": {
+      "strategy": "attr",
+      "attr": "data-id",
+      "fallback": "ordinal_hash"
+    },
+    "ts": {
+      "attr": "data-ts"
+    },
+    "stableMs": 250,
+    "loadMore": "scroll:top",
+    "image": ".msg-img",
+    "file": ".msg-file",
+    "system": ".msg-sys"
+  },
+  "input": {
+    "selector": "#composer",
+    "mode": "contenteditable",
+    "send": "enter",
+    "sendButton": "#sendBtn",
+    "urlAllow": [
+      "127\\.0\\.0\\.1",
+      "localhost"
+    ],
+    "confirm": {
+      "strategy": "last_outgoing_contains",
+      "stableMs": 600,
+      "timeoutMs": 8000
+    }
+  },
+  "watch": {
+    "target": ".conv-list, .thread-box, .thread-head",
+    "mutation": "childList",
+    "pollMs": 1200
+  },
+  "limits": {
+    "minSendGapMs": 8000,
+    "maxMsgLen": 500,
+    "burstMergeMs": 15000,
+    "dailyMaxPerPeer": 40
+  },
+  "privacy": {
+    "forbidSelectors": [
+      "input[type=password]"
+    ],
+    "redact": [
+      "phone",
+      "email",
+      "idcard"
+    ]
+  }
+}

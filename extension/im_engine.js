@@ -586,6 +586,8 @@
     if (!peerKey) return { ok: false, error: "E_PEER_NOT_FOUND", code: "E_PEER_NOT_FOUND" };
     const t0 = Date.now();
     const prevActive = doc.activeElement || document.activeElement;
+    const origSig = threadSig(qsa(doc, spec.thread.bubble), spec);
+    const myJobId = String(payload._job_id || payload.job_id || "");
     const el = await findPeerEl(doc, spec, peerKey, payload.find_timeout_ms);
     if (!el) return Object.assign({ ok: false, error: "E_PEER_NOT_FOUND", code: "E_PEER_NOT_FOUND", peer_key: peerKey, active_restored: restoreFocus(doc, prevActive) });
     try { el.scrollIntoView({ block: "nearest" }); } catch (_) {}
@@ -603,9 +605,16 @@
     const hardDeadline = Date.now() + Math.min(Number(payload.timeout_ms) > 0 ? Number(payload.timeout_ms) : 8000, 12000);
     let lastSig = null, lastChange = Date.now(), stableOk = false;
     while (Date.now() < hardDeadline) {
-      const sig = threadSig(qsa(doc, spec.thread.bubble), spec);
+      if (myJobId && await isImCancelled(myJobId)) { restoreFocus(doc, prevActive); return { ok: false, error: "cancelled", code: "E_CANCELLED", cancelled: true }; }
+      const bList = qsa(doc, spec.thread.bubble);
+      const sig = threadSig(bList, spec);
       if (sig !== lastSig) { lastSig = sig; lastChange = Date.now(); }
-      if (Date.now() - lastChange >= stableMs) { stableOk = true; break; }
+      const curPeer = currentPeerKey(doc, spec);
+      const curPeerOk = (!peerKey || curPeer === peerKey);
+      // 切会话后空列表常是「清空旧会话、尚未渲染新会话」的中间态：只有非空签名变化才用 stableMs 判稳，空/未变化须更长静默窗口
+      const nonEmptyChanged = (bList.length > 0 && sig !== origSig);
+      const needQuietMs = nonEmptyChanged ? stableMs : Math.max(stableMs * 4, 3000);
+      if (curPeerOk && Date.now() - lastChange >= needQuietMs) { stableOk = true; break; }
       await yieldMacro();
     }
     const bubbles = qsa(doc, spec.thread.bubble);
@@ -662,6 +671,290 @@
     return out;
   }
 
+
+  // ---------------- SPEC-004 im_send（M4 受控发送；仅中心策略引擎派发） ----------------
+  function normForHash(text, spec) {
+    return String(redactText(String(text == null ? "" : text), redactRules(spec)) || "").replace(/\s+/g, " ").trim();
+  }
+  function normComposer(s) { return String(s == null ? "" : s).replace(/\s+/g, " ").trim(); }
+  function composerVal(el) {
+    if (!el) return "";
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") return String(el.value || "");
+    return String(el.textContent !== undefined ? el.textContent : (el.innerText || ""));
+  }
+  function setComposerValue(el, text, mode) {
+    const m = mode || (el.tagName === "INPUT" ? "input" : el.tagName === "TEXTAREA" ? "textarea" : "contenteditable");
+    try { el.focus(); } catch (_) {}
+    if (m === "input" || m === "textarea" || el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+      const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+      const desc = proto && Object.getOwnPropertyDescriptor(proto, "value");
+      if (desc && desc.set) desc.set.call(el, text); else el.value = text;
+    } else {
+      try { el.textContent = text; } catch (_) {}
+    }
+    let evIn;
+    try { evIn = new InputEvent("input", { bubbles: true, cancelable: false, inputType: "insertText", data: String(text) }); }
+    catch (_) { evIn = new Event("input", { bubbles: true }); }
+    el.dispatchEvent(evIn);
+    try { el.dispatchEvent(new Event("change", { bubbles: true })); } catch (_) {}
+  }
+  function firePointerClick(el) {
+    const opts = { bubbles: true, cancelable: true, view: window, detail: 1, button: 0 };
+    for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+      el.dispatchEvent(new MouseEvent(t, opts));
+    }
+  }
+  function fireEnterKey(el) {
+    for (const t of ["keydown", "keypress", "keyup"]) {
+      el.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, view: window }));
+    }
+  }
+  async function isImCancelled(jobId) {
+    if (!jobId) return false;
+    try {
+      const r = await chrome.storage.local.get({ imSendCancel: {} });
+      const m = r.imSendCancel || {};
+      return !!m[jobId];
+    } catch (_) { return false; }
+  }
+  async function imActRead(jobId) {
+    if (!jobId) return null;
+    try { const r = await chrome.storage.local.get({ imSendAct: {} }); return (r.imSendAct || {})[jobId] || null; }
+    catch (_) { return null; }
+  }
+  async function imActWrite(jobId, patch) {
+    if (!jobId) return;
+    try {
+      const r = await chrome.storage.local.get({ imSendAct: {} });
+      const m = Object.assign({}, r.imSendAct || {});
+      const prev = m[jobId] || {};
+      const next = Object.assign({}, prev, patch, { updated: Date.now() });
+      m[jobId] = next;
+      const ks = Object.keys(m);
+      if (ks.length > 200) {
+        ks.sort((a, b) => (m[a].updated || 0) - (m[b].updated || 0));
+        for (const k of ks.slice(0, ks.length - 200)) delete m[k];
+      }
+      await chrome.storage.local.set({ imSendAct: m });
+    } catch (_) {}
+  }
+
+  async function imSend(payload) {
+    payload = payload || {};
+    const spec = payload.spec;
+    if (!spec || !spec.input || !spec.input.selector) return { ok: false, error: "E_NO_INPUT", code: "E_NO_INPUT", retryable: false };
+    const peerKey = String(payload.peer_key || "");
+    if (!peerKey) return { ok: false, error: "E_PEER_REQUIRED", code: "E_PEER_REQUIRED", retryable: false };
+    const text = String(payload.text == null ? "" : payload.text);
+    if (!text.trim()) return { ok: false, error: "E_TEXT_REQUIRED", code: "E_TEXT_REQUIRED", retryable: false };
+    const dedupeKey = String(payload.dedupe_key || "");
+    if (!dedupeKey) return { ok: false, error: "E_DEDUPE_REQUIRED", code: "E_DEDUPE_REQUIRED", retryable: false };
+    const jobId = String(payload._job_id || payload.job_id || "");
+    const limits = (payload.limits && typeof payload.limits === "object") ? payload.limits : {};
+    const maxLen = Number(limits.maxMsgLen != null ? limits.maxMsgLen : 500);
+    if (maxLen > 0 && text.trim().length > maxLen) return { ok: false, error: "E_LIMIT", code: "E_LIMIT", limit: "maxMsgLen", retryable: false };
+    const lowText = text.toLowerCase();
+    for (const w of (Array.isArray(payload.forbid_words) ? payload.forbid_words : [])) {
+      if (w && lowText.indexOf(String(w).toLowerCase()) >= 0) return { ok: false, error: "E_FORBIDDEN_TEXT", code: "E_FORBIDDEN_TEXT", retryable: false };
+    }
+    for (const rx of (Array.isArray(payload.forbid_regex) ? payload.forbid_regex : [])) {
+      try { if (rx && new RegExp(rx).test(text)) return { ok: false, error: "E_FORBIDDEN_TEXT", code: "E_FORBIDDEN_TEXT", retryable: false }; } catch (_) {}
+    }
+
+    const rd = resolveDoc(spec, payload);
+    if (!rd.doc) return { ok: false, error: "E_FRAME", code: "E_FRAME", retryable: false };
+    const doc = rd.doc;
+    const prevActive = doc.activeElement || document.activeElement;
+    const inputCfg = spec.input || {};
+    const mode = inputCfg.mode || "auto";
+    const targetNorm = normForHash(text, spec);          // 气泡哈希匹配用（双侧同样脱敏，不泄原文）
+    const targetInputNorm = normComposer(text);          // 输入框回读比对必须用未脱敏原文归一化，否则含手机号/邮箱时永远误报 E_INPUT_REJECTED
+    const th = "sha256:" + sha256Hex(targetNorm);
+    const preview = summaryText(text, 40);
+
+    const cancelBefore = () => ({ ok: false, error: "cancelled", cancelled: true, code: "E_CANCELLED", phase: "before_act", retryable: false });
+
+    try {
+      // 1) 取消检查（打开会话前）
+      if (await isImCancelled(jobId)) return cancelBefore();
+
+      // 2) 切会话并等稳定
+      const o = await imOpen({ spec, peer_key: peerKey, env_id: payload.env_id || "", frame_id: payload.frame_id, _job_id: jobId,
+        timeout_ms: Number(payload.open_timeout_ms) || 10000, find_timeout_ms: Number(payload.find_timeout_ms) || 12000 });
+      if (await isImCancelled(jobId) || (o && o.cancelled)) {
+        await imActWrite(jobId, { ts: 0, state: "not_sent", cancelled: true, updated: Date.now() });
+        return cancelBefore();
+      }
+      if (!o || !o.ok) return { ok: false, error: (o && (o.code || o.error)) || "E_OPEN_FAILED", code: (o && (o.code || o.error)) || "E_OPEN_FAILED", retryable: true };
+
+      const doc2 = resolveDoc(spec, payload).doc || doc;
+      const activePeer = currentPeerKey(doc2, spec);
+      if (activePeer && activePeer !== peerKey) {
+        return { ok: false, error: "E_PEER_MISMATCH", code: "E_PEER_MISMATCH", retryable: false, active_peer: activePeer, peer_key: peerKey };
+      }
+
+      // 3) 发送前基线（已有匹配气泡数与 id 集合）
+      const bubbleSel = (spec.thread && spec.thread.bubble) || ".msg";
+      const envId = String(payload.env_id || "") || (await getEnvId());
+      const preBubbles = qsa(doc2, bubbleSel);
+      const preIds = new Set();
+      let preMatchCount = 0;
+      for (let i = 0; i < preBubbles.length; i++) {
+        const b = preBubbles[i];
+        if (forbidHit(b, spec)) continue;
+        const m = msgFromBubble(b, spec, peerKey, i, envId);
+        preIds.add(m.message_id);
+        if (m.from_me && normForHash(m.text, spec) === targetNorm) preMatchCount++;
+      }
+
+      // 4) 写输入框并校验文本真的进去了
+      const el = qs(doc2, inputCfg.selector);
+      if (!el) return { ok: false, error: "E_NO_INPUT", code: "E_NO_INPUT", retryable: false };
+      const composerMode = mode !== "auto" ? mode : (el.tagName === "INPUT" ? "input" : el.tagName === "TEXTAREA" ? "textarea" : "contenteditable");
+      const prevComposer = composerVal(el);
+      setComposerValue(el, text, composerMode);
+      await spinUntil(120, () => normComposer(composerVal(el)) === targetInputNorm || null);
+      let okInput = normComposer(composerVal(el)) === targetInputNorm;
+      if (!okInput) {
+        try {
+          el.focus();
+          if (composerMode === "contenteditable") {
+            const sel = window.getSelection && window.getSelection();
+            const r = doc2.createRange(); r.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(r);
+          }
+          if (typeof doc2.execCommand === "function") doc2.execCommand("insertText", false, text);
+        } catch (_) {}
+        okInput = normComposer(composerVal(el)) === targetInputNorm;
+      }
+
+      // 4b) 写入后、派发发送事件前取消：恢复输入框原值，不产生任何发送事件
+      if (await isImCancelled(jobId)) {
+        setComposerValue(el, prevComposer, composerMode);
+        await imActWrite(jobId, { ts: 0, state: "not_sent", cancelled: true, updated: Date.now() });
+        return Object.assign(cancelBefore(), { draft_restored: true });
+      }
+      if (!okInput) {
+        setComposerValue(el, prevComposer, composerMode);
+        return { ok: false, error: "E_INPUT_REJECTED", code: "E_INPUT_REJECTED", retryable: false };
+      }
+
+      // 5) 写副作用锚点（await 完成后同一微任务链同步派发点击/回车，消除锚点与点击之间的交错窗口）
+      await imActWrite(jobId, { ts: Date.now(), state: "sending", peer_key: peerKey, text_hash: th, chars: text.length, env_id: envId });
+
+      // 5b) 派发发送动作（不可信 DOM 事件：pointer/mouse/click 或 Enter 键盘序列）
+      const sendBtnSel = inputCfg.sendButton || ((typeof inputCfg.send === "string" && inputCfg.send.indexOf("button:") === 0) ? inputCfg.send.slice(7) : "");
+      let how = "";
+      if (sendBtnSel) {
+        const btn = qs(doc2, sendBtnSel);
+        if (!btn) {
+          // 尚未派发任何发送动作（尚未点击按钮），保留锚点供幂等/取消识别，返回明确未发送错误
+          await imActWrite(jobId, { state: "not_sent" });
+          return { ok: false, error: "E_SEND_BUTTON_NOT_FOUND", code: "E_SEND_BUTTON_NOT_FOUND", retryable: false };
+        }
+        how = "button";
+        firePointerClick(btn);
+      } else {
+        how = "enter";
+        try { el.focus(); } catch (_) {}
+        fireEnterKey(el);
+      }
+
+      // 6) 确认窗口（不靠单一固定 sleep：检查新出现/多出来的我方气泡文本归一化一致，且稳定 stableMs）
+      const confirmCfg = inputCfg.confirm || {};
+      const strategy = confirmCfg.strategy || "last_outgoing_contains";
+      const stableMs = Number(confirmCfg.stableMs != null ? confirmCfg.stableMs : 600);
+      const timeoutMs = Math.max(500, Math.min(12000, Number(payload.confirm_timeout_ms) || Number(confirmCfg.timeoutMs) || 8000));
+      const deadline = Date.now() + timeoutMs;
+      let firstSeenAt = 0, firstSeenMid = "";
+
+      const cancelledAfter = async (evidence) => {
+        const resObj = {
+          ok: false, error: "cancelled_after_send", code: "E_UNKNOWN", error_code: "E_UNKNOWN",
+          cancelled: true, cancelled_after_send: true, unknown: true, phase: "after_act", retryable: false,
+          peer_key: peerKey,
+          receipt: { state: "unknown", text_hash: th, chars: text.length, at: Math.floor(Date.now() / 1000), message_id: null, preview, evidence: evidence || "send_dispatched_cancel_before_receipt" }
+        };
+        await imActWrite(jobId, { state: "done", ok: false, result: resObj });
+        return resObj;
+      };
+
+      while (Date.now() < deadline) {
+        if (await isImCancelled(jobId)) return await cancelledAfter("send_dispatched_cancel_before_receipt");
+        const bubbles = qsa(doc2, bubbleSel);
+        const matches = [];
+        for (let i = 0; i < bubbles.length; i++) {
+          const b = bubbles[i];
+          if (forbidHit(b, spec)) continue;
+          const m = msgFromBubble(b, spec, peerKey, i, envId);
+          if (m.from_me && normForHash(m.text, spec) === targetNorm) matches.push(m);
+        }
+        const curVal = normComposer(composerVal(el));
+        let hit = null;
+        if (strategy === "composer_cleared") {
+          if (curVal === "" && text.length > 0) hit = matches.length ? matches[matches.length - 1] : { message_id: "m" + dedupeKey.slice(0, 12), ts: Math.floor(Date.now() / 1000), text: text };
+        } else {
+          const newById = matches.filter((m) => !preIds.has(m.message_id));
+          if (matches.length > preMatchCount) hit = matches[matches.length - 1];
+          else if (newById.length) hit = newById[newById.length - 1];
+        }
+        if (hit) {
+          const hm = String(hit.message_id || "");
+          if (!firstSeenAt || hm !== firstSeenMid) { firstSeenAt = Date.now(); firstSeenMid = hm; }
+          if (Date.now() - firstSeenAt >= stableMs) {
+            const mTs = hit.ts || Math.floor(Date.now() / 1000);
+            const mid = hit.message_id || null;
+            await imActWrite(jobId, { state: "done", ok: true });
+            // 幂等事件：与 watch 同一 event_id 公式（INSERT OR IGNORE 三层去重），不依赖 watch 是否订阅
+            if (envId) {
+              const idForHash = mid || sha256Hex(hit.text || text);
+              const ev = {
+                event_id: eventIdFor(envId, peerKey, idForHash, "msg_out"), env_id: envId, spec_id: spec.id,
+                peer_key: peerKey, kind: "msg_out", message_id: mid, ts: mTs,
+                observed_at: Date.now() / 1000, summary: summaryText(text)
+              };
+              try { await pushOutboxEvents(envId, spec, [ev]); } catch (_) {}
+            }
+            return {
+              ok: true, peer_key: peerKey, message_id: mid, spec_id: spec.id, spec_version: spec.version || 1,
+              how, strategy,
+              receipt: { state: "sent", text_hash: th, chars: text.length, at: mTs, message_id: mid, preview, evidence: strategy === "composer_cleared" ? "composer_cleared" : "outgoing_bubble_confirmed" }
+            };
+          }
+        } else {
+          firstSeenAt = 0; firstSeenMid = "";
+        }
+        await spinUntil(180, null);
+      }
+
+      // 超时：区分「文字还在输入框（未发）」typed 与「找不到新气泡（可能已发）」unknown
+      const curVal2 = normComposer(composerVal(el));
+      const typedOnly = strategy !== "composer_cleared" && curVal2 !== "" && curVal2 === targetInputNorm;
+      const rcState = typedOnly ? "typed" : "unknown";
+      const errCode = typedOnly ? "E_SEND_TYPED_NOT_SENT" : "E_UNKNOWN";
+      const resObj = {
+        ok: false, error: errCode, code: errCode, error_code: errCode, message: "send confirm timeout",
+        retryable: false, unknown: !typedOnly, peer_key: peerKey,
+        receipt: { state: rcState, text_hash: th, chars: text.length, at: Math.floor(Date.now() / 1000), message_id: null, preview,
+                   evidence: typedOnly ? "composer_still_contains_text" : "confirm_timeout_no_matching_outgoing" }
+      };
+      await imActWrite(jobId, { state: "done", ok: false, result: resObj });
+      return resObj;
+    } catch (e) {
+      // 异常兜底：先看是否写入了锚点，有锚点按 unknown（防重发），无锚点按普通失败
+      const act = await imActRead(jobId);
+      if (act && act.ts > 0 && act.state !== "not_sent") {
+        return {
+          ok: false, error: "E_UNKNOWN", code: "E_UNKNOWN", unknown: true, retryable: false, exception: String((e && e.message) || e),
+          receipt: { state: "unknown", text_hash: th, chars: text.length, at: Math.floor(Date.now() / 1000), preview, evidence: "exception_after_anchor" }
+        };
+      }
+      return { ok: false, error: "E_SEND_ERROR", code: "E_SEND_ERROR", message: String((e && e.message) || e), retryable: false };
+    } finally {
+      // 不破坏原焦点（imOpen 已恢复过一次，输入框 focus 后再恢复）
+      try { if (prevActive && typeof prevActive.focus === "function") prevActive.focus(); } catch (_) {}
+    }
+  }
+
   async function run(op, payload) {
     payload = payload || {};
     switch (op) {
@@ -669,7 +962,7 @@
       case "im_list": return imList(payload);
       case "im_open": return imOpen(payload);
       case "im_read": return imRead(payload);
-      case "im_send": return { ok: false, error: "E_IM_SEND_DISABLED", code: "E_IM_SEND_DISABLED", message: "M3 只开放只读 IM 原语" };
+      case "im_send": return imSend(payload);
       default: return { ok: false, error: "unknown im op: " + op };
     }
   }
@@ -903,7 +1196,7 @@
   if (!root.__yhIM || !root.__yhIM.__loaded) {
     root.__yhIM = {
       __loaded: true, version: "1.0.0", specKind: "im",
-      run, imMap, imList, imOpen, imRead, ensureWatch, scanWatchOnce, stopObservers,
+      run, imMap, imList, imOpen, imRead, imSend, ensureWatch, scanWatchOnce, stopObservers,
       _state: st(), shared: IMShared
     };
   }

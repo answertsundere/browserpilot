@@ -15,7 +15,7 @@ var RuntimeAgent = (function () {
   var PROTOCOL_VERSION = 3;
   var TOOLS = ["open", "tabs", "snapshot", "extract", "click", "type", "key", "scroll", "vision", "wait", "do", "batch",
     "close", "hover", "drag", "patch", "login", "eval", "record", "mine_components", "flywheel_status", "flywheel_pull",
-    "region_pick", "marks", "im_map", "im_list", "im_open", "im_read", "im_sync"];   // v0.36.0 SPEC-003：只读 IM 原语进能力表（gate 要求 op ∈ tools）
+    "region_pick", "marks", "im_map", "im_list", "im_open", "im_read", "im_sync", "im_send"];   // v0.37.0 SPEC-004：im_send 广告能力，实际放行由中心策略引擎与 gate 决定（policy=off 一律拒）
   var state = { envId: "", clientId: "", gen: 0, conn: "", registered: false, lastRegister: 0, mode: "focus", revoked: false };
   var _pending = null;
 
@@ -81,7 +81,7 @@ var RuntimeAgent = (function () {
       extension_version: ver,
       protocol_version: PROTOCOL_VERSION,
       tools: TOOLS,
-      spec_versions: Object.assign({ "SPEC-001": 1, "SPEC-002": 1, "SPEC-003": 1 }, (await getK({ imSpecVersions: {} })).imSpecVersions || {}),   // v0.36.0：IM 规格版本表（sw.js _refreshImSpecVersions 写入）
+      spec_versions: Object.assign({ "SPEC-001": 1, "SPEC-002": 1, "SPEC-003": 1, "SPEC-004": 1 }, (await getK({ imSpecVersions: {} })).imSpecVersions || {}),   // v0.36.0：IM 规格版本表（sw.js _refreshImSpecVersions 写入）
       background_capture: false,       // M1: no CDP background screenshot yet (stays honest until measured)
       persistent_outbox: true,     // resultOutbox in chrome.storage.local survives SW restart (v0.35.0 F1)
       transports: ["extension"],
