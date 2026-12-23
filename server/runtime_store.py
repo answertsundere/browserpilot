@@ -216,9 +216,14 @@ def register(body):
         row = c.execute("SELECT * FROM envs WHERE env_id=?", (env_id,)).fetchone()
         other = c.execute("SELECT env_id FROM envs WHERE client_id=? AND env_id<>?", (client_id, env_id)).fetchone()
         if other:
-            # client_id was re-bound to a different env (profile copy, re-install on another dir): oldest binding loses.
+            # client_id was re-bound to a different env (profile copy, options label change / env_id rename):
+            # oldest binding loses AND must release the UNIQUE client_id claim, otherwise INSERT below raises
+            # sqlite3.IntegrityError (UNIQUE constraint failed: envs.client_id) and drops the TCP connection.
             revoked_other = other["env_id"]
-            c.execute("UPDATE envs SET status='offline' WHERE env_id=?", (other["env_id"],))
+            c.execute("UPDATE envs SET status='offline', client_id=? WHERE env_id=?",
+                      (other["env_id"], other["env_id"]))
+            c.execute("UPDATE connections SET ended=?, end_reason='client_id_rebound' WHERE env_id=? AND ended IS NULL",
+                      (now, other["env_id"]))
             _event(c, other["env_id"], "client_id_rebound", by=env_id)
         if row is None:
             generation = 1
@@ -550,7 +555,10 @@ def handle_get(handler, p, qs):
 def handle_post(handler, p, body):
     data, code = {"ok": False, "error": "not found"}, 404
     if p == "/api/ext/envs/register":
-        data, code = register(body)
+        try:
+            data, code = register(body)
+        except Exception as _reg_exc:
+            data, code = {"ok": False, "error": "E_REGISTER_FAILED", "message": str(_reg_exc)[:160]}, 500
     elif p.startswith("/api/ext/envs/") and p.endswith("/events"):
         env_id = p[len("/api/ext/envs/"):-len("/events")].strip("/")
         data, code = terminal_events(env_id, body)

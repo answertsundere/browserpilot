@@ -33,7 +33,7 @@ import runtime_store as rs  # noqa: E402
 import ext_api  # noqa: E402
 
 CAPS = {
-    "extension_version": "0.37.0",
+    "extension_version": "0.37.1",
     "protocol_version": 3,
     "tools": ["snapshot", "click", "type", "key", "extract", "open", "wait", "scroll"],
     "spec_versions": {"SPEC-001": 1, "SPEC-002": 1},
@@ -225,6 +225,26 @@ def test_unit(tmp_dir):
         srv.shutdown()
         srv.server_close()
 
+
+    # client_id re-bound to a NEW env_id (options envLabel edit / profile env rename): no UNIQUE crash, old claim released
+    _rb1 = _reg("env-rb-alpha", "ext-reb-client", "c-rb-1")
+    assert _rb1.get("ok") and _rb1.get("revoked_env") is None, _rb1
+    _rb2 = _reg("env-rb-beta", "ext-reb-client", "c-rb-2")
+    assert _rb2.get("ok") and _rb2.get("revoked_env") == "env-rb-alpha", _rb2
+    _old_rb = rs.get_env("env-rb-alpha")
+    _new_rb = rs.get_env("env-rb-beta")
+    assert _old_rb["status"] == "offline" and _old_rb["client_id"] != "ext-reb-client", _old_rb
+    assert _new_rb["status"] == "online" and _new_rb["client_id"] == "ext-reb-client", _new_rb
+    assert rs.env_by_client("ext-reb-client")["env_id"] == "env-rb-beta"
+    _rb3 = _reg("env-rb-alpha", "ext-reb-client", "c-rb-3")
+    assert _rb3.get("ok") and _rb3.get("revoked_env") == "env-rb-beta" and rs.get_env("env-rb-alpha")["client_id"] == "ext-reb-client", _rb3
+    # two existing env_ids swapped client_id claims sequentially (env-rb-alpha already holds client, moving a third client to it):
+    _rb4 = _reg("env-rb-third", "ext-reb-third", "c-rb-4")
+    assert _rb4.get("ok"), _rb4
+    _rb5 = _reg("env-rb-alpha", "ext-reb-third", "c-rb-5")
+    assert _rb5.get("ok") and _rb5.get("revoked_env") == "env-rb-third", _rb5
+    assert rs.get_env("env-rb-alpha")["client_id"] == "ext-reb-third"
+    print("PASS client_id rebound to new/different env_id releases UNIQUE claim cleanly")
 
 def http_json(base, path, body=None, origin=None, timeout=20):
     headers = {"content-type": "application/json"}

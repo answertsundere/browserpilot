@@ -30,3 +30,5 @@ sentinels/
 server/component_flywheel.db*
 component_flywheel.db*
 server/runtime.db*
+server/*.db
+server/*.db-*
