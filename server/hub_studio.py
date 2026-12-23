@@ -771,7 +771,7 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
       </table></div>
     </div>
     <div class="card" id="im-send-card" style="padding:14px;margin-bottom:14px">
-      <b style="font-size:14px">✉️ IM 发送审批与策略（M4 · SPEC-004，v0.37.0）<span id="im-draft-count" class="sub" style="margin-left:6px"></span></b>
+      <b style="font-size:14px">✉️ IM 发送审批与策略（M4 · SPEC-004，v0.37.2）<span id="im-draft-count" class="sub" style="margin-left:6px"></span></b>
       <div class="sub" style="margin-top:2px">默认策略为 approve（草稿待人工审批后才发送）；policy=off 一律拒绝；数字接地/黑名单/限速/突发合并与未知结果对账由中心策略引擎把关。</div>
       <div id="im-drafts" style="font-size:12px;margin-top:8px">暂无待审草稿</div>
     </div>
@@ -877,61 +877,78 @@ async function loadEnvs(){{
         '<td style="padding:6px"><span class="tag">'+esc(x.kind||'')+'</span></td><td style="padding:6px">'+esc(x.summary||'')+'</td></tr>').join('');
     }}
   }} catch(_){{}}
+  loadImSend().catch(()=>{{}});
+}}
+// v0.37.0 SPEC-004 / v0.37.2 UX fix: standalone loadImSend, called by both loadEnvs and loadAll so drafts stay fresh on every tab.
+// Never wipe an in-progress textarea on the 10s auto-refresh; render full 16-char draft_id and add a cancel-edit button.
+async function loadImSend(){{
   try {{
-    // v0.37.0 SPEC-004：IM 草稿审批面板（纯文本 textContent/esc 渲染，无 innerHTML 拼接未转义字段）
     const dl = await jget('/api/ext/im/drafts?status=pending&limit=20').catch(()=>null);
     const dbox = $('#im-drafts'); const dc = $('#im-draft-count');
     const drafts = (dl && dl.ok && Array.isArray(dl.drafts)) ? dl.drafts : [];
     if(dc) dc.textContent = '· ' + drafts.length + ' 条待审';
-    if(dbox){{
-      if(!drafts.length){{ dbox.textContent = '暂无待审草稿（默认策略 approve：所有 im_send 都会先落草稿）'; }}
-      else {{
-        dbox.textContent = '';
-        drafts.forEach(d => {{
-          const row = document.createElement('div');
-          row.style.cssText = 'border:1px solid rgba(148,163,184,.3);border-radius:8px;padding:8px;margin-bottom:8px';
-          const head = document.createElement('div');
-          head.style.cssText = 'color:var(--sub,#64748b);margin-bottom:4px';
-          head.textContent = escShort(d.draft_id) + ' · env=' + (d.env_id||'') + ' · peer=' + (d.peer_key||'') + ' · 原因=' + (d.reason||'');
-          const body = document.createElement('div');
-          body.style.cssText = 'white-space:pre-wrap;margin-bottom:6px;font-size:13px';
-          body.textContent = d.text || d.summary || '';
-          const bar = document.createElement('div');
-          bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
-          const mkBtn = (label, fn) => {{
-            const b = document.createElement('button');
-            b.className = 'btn'; b.style.cssText = 'padding:4px 10px;font-size:12px;cursor:pointer';
-            b.textContent = label;
-            b.onclick = fn;
-            return b;
-          }};
-          bar.appendChild(mkBtn('批准发送', async () => {{
-            const r = await jpost('/api/ext/im/approve', {{draft_id: d.draft_id, decision: 'approve'}});
-            toast(r && (r.ok || r.drafted) ? ('草稿结果：' + (r.status || 'dispatched')) : ('发送未确认：' + ((r && (r.code || r.error)) || 'error')));
-            if (typeof loadEnvs === 'function') loadEnvs();
-          }}));
-          bar.appendChild(mkBtn('编辑后发送', async () => {{
-            const ta = document.createElement('textarea');
-            ta.value = body.textContent; ta.style.cssText = 'width:100%;min-height:64px;margin-bottom:6px;font-size:12px';
-            if (row.querySelector('textarea')) return;
-            row.insertBefore(ta, bar);
-            const okB = mkBtn('确认编辑发送', async () => {{
-              const r = await jpost('/api/ext/im/approve', {{draft_id: d.draft_id, decision: 'edit', text: ta.value}});
-              toast(r && (r.ok || r.drafted) ? ('编辑草稿结果：' + (r.status || 'dispatched')) : ('编辑发送未确认：' + ((r && (r.code || r.error)) || 'error')));
-              if (typeof loadEnvs === 'function') loadEnvs();
-            }});
-            bar.insertBefore(okB, bar.firstChild);
-          }}));
-          bar.appendChild(mkBtn('驳回', async () => {{
-            const r = await jpost('/api/ext/im/approve', {{draft_id: d.draft_id, decision: 'reject'}});
-            toast(r && r.ok ? '已驳回草稿' : ('驳回失败：' + ((r && r.error) || '')));
-            if (typeof loadEnvs === 'function') loadEnvs();
-          }}));
-          row.appendChild(head); row.appendChild(body); row.appendChild(bar);
-          dbox.appendChild(row);
+    if(!dbox) return;
+    const pendingIds = new Set(drafts.map(d => String(d.draft_id || '')));
+    const activeEditingTa = Array.from(dbox.querySelectorAll('textarea')).find(el => {{ const r = el.closest('[data-draft-id]'); return r && pendingIds.has(r.getAttribute('data-draft-id')); }});
+    if(activeEditingTa) return; // operator is editing a still-pending draft; preserve that textarea until submit/cancel
+    if(!drafts.length){{ dbox.textContent = '暂无待审草稿（默认策略 approve：所有 im_send 都会先落草稿）'; return; }}
+    dbox.textContent = '';
+    drafts.forEach(d => {{
+      const row = document.createElement('div');
+      row.setAttribute('data-draft-id', d.draft_id || '');
+      row.style.cssText = 'border:1px solid rgba(148,163,184,.3);border-radius:8px;padding:8px;margin-bottom:8px';
+      const head = document.createElement('div');
+      head.style.cssText = 'color:var(--sub,#64748b);margin-bottom:4px;font-family:ui-monospace,monospace;font-size:11px';
+      head.title = d.draft_id || '';
+      head.textContent = (d.draft_id || '') + ' · env=' + (d.env_id||'') + ' · peer=' + (d.peer_key||'') + ' · 原因=' + (d.reason||'');
+      const body = document.createElement('div');
+      body.style.cssText = 'white-space:pre-wrap;margin-bottom:6px;font-size:13px';
+      body.textContent = d.text || d.summary || '';
+      const bar = document.createElement('div');
+      bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+      const mkBtn = (label, fn) => {{
+        const b = document.createElement('button');
+        b.className = 'btn'; b.style.cssText = 'padding:4px 10px;font-size:12px;cursor:pointer';
+        b.textContent = label;
+        b.onclick = fn;
+        return b;
+      }};
+      bar.appendChild(mkBtn('批准发送', async () => {{
+        const r = await jpost('/api/ext/im/approve', {{draft_id: d.draft_id, decision: 'approve'}});
+        toast(r && (r.ok || r.drafted) ? ('草稿结果：' + (r.status || 'dispatched')) : ('发送未确认：' + ((r && (r.code || r.error)) || 'error')));
+        if (r && (r.ok || r.drafted)) {{ try {{ const _ta = row.querySelector('textarea'); if (_ta) _ta.remove(); }} catch(_) {{}} }}
+        loadImSend().catch(()=>{{}});
+        if (typeof loadEnvs === 'function' && S.tab === 'envs') loadEnvs().catch(()=>{{}});
+      }}));
+      bar.appendChild(mkBtn('编辑后发送', async () => {{
+        if (row.querySelector('textarea')) return;
+        const ta = document.createElement('textarea');
+        ta.value = body.textContent; ta.style.cssText = 'width:100%;min-height:64px;margin-bottom:6px;font-size:12px';
+        row.insertBefore(ta, bar);
+        ta.focus();
+        const okB = mkBtn('确认编辑发送', async () => {{
+          okB.disabled = true;
+          let r = null;
+          try {{ r = await jpost('/api/ext/im/approve', {{draft_id: d.draft_id, decision: 'edit', text: ta.value}}); }} catch(_) {{ r = null; }}
+          const good = !!(r && (r.ok || r.drafted));
+          toast(good ? ('编辑草稿结果：' + (r.status || 'dispatched')) : ('编辑发送未确认：' + ((r && (r.code || r.error)) || 'error')));
+          if (good) {{ try {{ ta.remove(); }} catch(_) {{}} try {{ okB.remove(); }} catch(_) {{}} try {{ cancelB.remove(); }} catch(_) {{}} }}
+          else {{ okB.disabled = false; }}
+          loadImSend().catch(()=>{{}});
         }});
-      }}
-    }}
+        const cancelB = mkBtn('取消编辑', () => {{ loadImSend().catch(()=>{{}}); }});
+        bar.insertBefore(okB, bar.firstChild);
+        bar.insertBefore(cancelB, okB.nextSibling);
+      }}));
+      bar.appendChild(mkBtn('驳回', async () => {{
+        const r = await jpost('/api/ext/im/approve', {{draft_id: d.draft_id, decision: 'reject'}});
+        toast(r && r.ok ? '已驳回草稿' : ('驳回失败：' + ((r && r.error) || '')));
+        if (r && r.ok) {{ try {{ const _ta = row.querySelector('textarea'); if (_ta) _ta.remove(); }} catch(_) {{}} }}
+        loadImSend().catch(()=>{{}});
+      }}));
+      row.appendChild(head); row.appendChild(body); row.appendChild(bar);
+      dbox.appendChild(row);
+    }});
   }} catch(_){{}}
 }}
 function escShort(s){{ return String(s||'').slice(0,12); }}
@@ -1184,6 +1201,7 @@ async function loadAll(){{
   S.summary=sum;S.act=act;S.issues=iss.issues||[];S.sops=sops.sops||[];
   jget('/api/ext/skills').then(d=>{{S.skills=d.skills||[];const c=$('#cnt-skills');if(c)c.textContent=S.skills.length;if(S.tab==='skills')renderSkills();}}).catch(()=>{{}});
   syncFacets();renderKpis();renderPulse();renderFeed();renderIssues();renderMembers();renderSops();
+  loadImSend().catch(()=>{{}});
 }}
 
 function startLive(){{if(S.timer)clearInterval(S.timer);if(S.live)S.timer=setInterval(()=>{{if(!$('#drawer').classList.contains('on'))loadAll().catch(()=>{{}});}},10000);}}

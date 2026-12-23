@@ -24,7 +24,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "0.37.1"
+VERSION = "0.37.2"
 
 ALLOWED_OPS = (
     "dismiss_overlays", "scroll_into_view", "hover", "focus",

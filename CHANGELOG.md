@@ -2,6 +2,25 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.37.2 — Hub Draft Approval UX, Read-only Lease Recovery & Real-Browser Verification
+
+- **Hub draft approval card hardening (`server/hub_studio.py`)**:
+  - `#im-drafts` is refreshed by `loadImSend()` on the environment matrix tab lifecycle (not only once at page load), so newly arriving drafts appear without a manual page reload.
+  - Each draft row carries `data-draft-id` (full 16-character `draft_id`, never truncated in DOM attributes) and displays the full id alongside peer, reason, and expiry.
+  - Inline edit protection: while an edit textarea inside `#im-drafts` is focused or non-empty, the 10-second auto-refresh skips replacing that editor (tracks active draft editing with a cancel control), so in-progress edits are never clobbered by background refreshes.
+  - Inline `<script>` output verified with `node --check` and in real Chromium DOM clicks (approve, edit-and-send after >10 s refresh cycles, reject).
+- **Read-only lease recovery (`server/ext_api.py JOBS.next`) & relay abort guard (`extension/sw.js`)**:
+  - Root cause: on first cold start, `clientId` initialization in `chrome.storage.local` triggered the relay `onChanged` listener, aborting the in-flight `/api/ext/jobs/next` HTTP long-poll. If the centre had already popped a job and marked it `delivered` just before the abort, the extension never saw the response and the read-only job stalled until its 15 s timeout.
+  - Fix on extension side: `clientId` first-time initialization (`oldValue` empty) no longer aborts the active relay poll; only genuine changes (`dash`/`token` value change, or non-empty `clientId` change) restart the relay.
+  - Fix on centre side: only **non-write (read-only)** `delivered` jobs with no `cancel_requested` and no result after **6 s** of lease age are safely re-queued for the **same** `client_id`, **at most once** (`_lease_attempts < 2`). Write operations (`im_send` and all `is_write_op` operations) are **never** auto-redelivered (prevents any risk of duplicate side effects; SPEC-002 `unknown` + reconcile rules unchanged).
+- **Environment rebind continuity (from v0.37.1, included)**:
+  - Extension keeps a stable per-browser environment identity and supports relabelling an environment (`envLabel`) without losing its queued control history; `pause_ai` / `resume_ai` state is preserved on reconnect/relabel, and stale connection jobs are not reused after relabelling.
+
+## v0.37.1 — Environment Rebind Hotfix & IM Send Reliability (SPEC-004)
+
+- Environment identity rebind fix: renaming `envLabel` on an already-registered browser rebinds the same `client_id` cleanly, marks the previous label offline/expired as appropriate, and never merges `pause_ai` human state into `idle` on re-register.
+- Adds unit and browser end-to-end coverage for relabel rebind, `pause_ai` persistence, policy `off` / `approve` / `auto` gates, dedupe keys, idempotency replay and reconciliation.
+
 ## v0.37.0 — Controlled IM Sending & Policy Engine (SPEC-004 M4): drafts, grounding, human approval & safe reconciliation
 
 Ships milestone **M4 (controlled `im_send`)** from `specs/SPEC-004-im-send-policy.md` and `specs/SPEC-003-im-event-protocol.md` on top of the v0.36.0 read-only IM primitives and v0.35.0 reliable execution kernel. **Safe-by-default**: any environment without an explicit policy defaults to `approve` (messages become review drafts and never touch the page automatically). `im_send` is `off`/`approve`/`draft`/`auto` per environment, configurable via `POST /api/ext/im/policy`.

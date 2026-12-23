@@ -911,6 +911,24 @@ def handle_send(body):
     if bh:
         return _err("E_FORBIDDEN_TEXT", 422, "text blocked by policy blacklist", detail=bh)
 
+    # 5a. 幂等重放优先于 limits：同五元组已 done 的请求直接返回首次结果（不触发 minSendGapMs/日上限，不再入队）
+    if dk:
+        _ikey_pre = _make_idem_key(env_id, str(body.get("account_id") or env.get("account_id") or env_id), pk, dk)
+        _irow_pre = _idem_lookup_by_key(_ikey_pre)
+        if _irow_pre and str(_irow_pre.get("status") or "") == "done":
+            try:
+                _first_pre = json.loads(_irow_pre.get("result_json") or "null") or {}
+            except Exception:
+                _first_pre = {}
+            if not isinstance(_first_pre, dict):
+                _first_pre = {}
+            return {
+                "ok": bool(_first_pre.get("ok", True)), "replayed": True,
+                "job_id": _irow_pre.get("job_id"), "step_id": _irow_pre.get("job_id"),
+                "result": _first_pre, "receipt": _first_pre.get("receipt") if isinstance(_first_pre, dict) else None,
+                "status": "confirmed" if (_first_pre.get("ok") and not _first_pre.get("unknown")) else "unknown",
+            }, 200
+
     # 5. limits（硬拒绝项 + burst 合并窗口）
     limits = effective_limits(spec, pol)
     lres = check_limits(env_id, pk, text, limits)

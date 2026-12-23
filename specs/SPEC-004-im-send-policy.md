@@ -1,6 +1,6 @@
 # SPEC-004 · IM 受控发送与策略引擎（M4 · v0.37.0）
 
-> 状态：v1 · 2026-12-23 定稿（M4 实现基准）
+> 状态：v1 · 2026-12-23 定稿（M4 实现基准）（v0.37.2 已发布实现并加固 Hub 审批与只读租约恢复）
 > 依赖：`SPEC-001`（身份、`caps` 门禁、环境状态机）· `SPEC-002`（五元组幂等、取消、迟到结果、`SendReceipt`、F1–F8）· `SPEC-003`（`im_send` 契约、`input`/`limits`、`msg_out` 事件、PII 边界）
 > 版本映射：`min_extension = "0.37.0"`，`caps.spec_versions["SPEC-004"] = 1`，协议版本沿用 `3`（`im_` 原语门禁要求 `protocol_version ≥ 3`）
 

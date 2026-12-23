@@ -155,7 +155,7 @@ def test_contracts_and_hub(tmp_dir, base_url=None):
         st, j = http_json(base_url, path)
         assert st == 200 and j.get("ok") is True, (path, st, j)
         if path == "/api/ext/components/summary":
-            assert j["version"] == "0.37.1" and j["stats"]["pool_items"] >= 1
+            assert j["version"] == "0.37.2" and j["stats"]["pool_items"] >= 1
 
     # 5. Hub HTML renders and inline JS passes node --check
     import hub_studio

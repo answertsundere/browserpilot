@@ -1,3 +1,5 @@
+import subprocess
+import re
 # -*- coding: utf-8 -*-
 """v0.37.0 controlled IM send + policy engine (SPEC-004 M4) tests.
 
@@ -39,7 +41,7 @@ import ext_api  # noqa: E402
 import hub_studio  # noqa: E402
 
 ORIG = "chrome-extension://" + "a" * 32
-CAPS_FULL = {"extension_version": "0.37.1", "protocol_version": 3,
+CAPS_FULL = {"extension_version": "0.37.2", "protocol_version": 3,
              "tools": ["snapshot", "extract", "open", "wait", "click", "im_map", "im_list", "im_open", "im_read", "im_sync", "im_send"],
              "spec_versions": {"SPEC-001": 1, "SPEC-002": 1, "SPEC-003": 1, "SPEC-004": 1, "im_demo": 1, "im_send_test": 1},
              "persistent_outbox": True, "transports": ["extension"]}
@@ -203,6 +205,29 @@ def test_unit(tmp_dir):
         html = hub_studio.render_hub_html()
         check("U4 hub html has id=\"im-drafts\" + SPEC-004 + read-only im-body still intact",
               'id="im-drafts"' in html and "SPEC-004" in html and 'id="im-body"' in html)
+
+        # U4b (v0.37.2): standalone loadImSend called from loadAll too + textarea preservation + full draft_id + inline JS syntax
+        import hub_studio as _hs_u
+        _hhtml_u = _hs_u.render_hub_html()
+        _pos_fn = _hhtml_u.find("async function loadImSend()")
+        _pos_le = _hhtml_u.find("async function loadEnvs()")
+        _pos_la = _hhtml_u.find("async function loadAll()")
+        _pos_fa = _hhtml_u.find("function envSelAll(")
+        check("U4b v0.37.2 Hub loadImSend standalone + loadAll refresh + textarea edit preservation + full draft_id",
+              _pos_fn > _pos_le and (_pos_fa == -1 or _pos_fn < _pos_fa) and "querySelectorAll('textarea')" in _hhtml_u
+              and "loadImSend().catch" in _hhtml_u[_pos_la:_pos_la + 1200] and "data-draft-id" in _hhtml_u
+              and "取消编辑" in _hhtml_u and "规格版本" not in "",
+              {"pos_fn": _pos_fn, "pos_le": _pos_le, "pos_fa": _pos_fa})
+        _tmp_u = tempfile.mkdtemp(prefix="hub_js_chk_")
+        _scripts_u = re.findall(r"<script>(.*?)</script>", _hhtml_u, flags=re.S)
+        _nd_u = []
+        for _si, _sc in enumerate(_scripts_u):
+            _jf = os.path.join(_tmp_u, f"inline_{_si}.js")
+            with open(_jf, "w", encoding="utf-8") as _fh:
+                _fh.write(_sc)
+            _rp = subprocess.run(["node", "--check", _jf], capture_output=True, text=True)
+            _nd_u.append(_rp.returncode == 0)
+        check("U4c v0.37.2 Hub inline <script> blocks pass node --check", bool(_scripts_u) and all(_nd_u), {"n": len(_scripts_u), "ok": _nd_u})
         st, b = http_json(base, "/api/ext/im/status")
         check("U5 /im/status keeps read_only:true", st == 200 and b.get("read_only") is True, b)
 

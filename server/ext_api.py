@@ -31,7 +31,7 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.37.1"
+VERSION = "0.37.2"
 CFG_FILE = os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",
@@ -264,6 +264,24 @@ class _Jobs:
         deadline = time.time() + max(0.0, min(float(wait or 0), 25.0))
         with self.lock:
             while True:
+                # v0.37.2 只读任务租约回收（防 jobs/next 响应在 SW 配置切换 abort 或网络抖动中丢失后，服务端任务永远卡在 delivered）：
+                # 只对非写 op 生效（is_write_op(op)==False，零业务写副作用）；im_send 等写任务绝不自动重投。
+                # 条件：同 client_id、status=="delivered"、未请求取消、重投次数 <2、距上次派发 >= 6.0s（SW 收到任务正常执行上报远小于 6s）。
+                now_t = time.time()
+                if client_id:
+                    for jid in list(self.jobs.keys()):
+                        j = self.jobs.get(jid)
+                        if not j or j.get("status") != "delivered" or j.get("cancel_requested"):
+                            continue
+                        if (j.get("client_id") or "") != (client_id or ""):
+                            continue
+                        if _runtime_store.is_write_op(j.get("op") or ((j.get("request") or {}).get("op") or "")):
+                            continue
+                        if int(j.get("_lease_attempts") or 1) >= 2 or (now_t - float(j.get("_lease_ts") or now_t)) < 6.0:
+                            continue
+                        j["status"] = "pending"
+                        if jid not in self.queue:
+                            self.queue.insert(0, jid)
                 for jid in list(self.queue):
                     j = self.jobs.get(jid)
                     if not j or j["status"] != "pending":
@@ -273,6 +291,8 @@ class _Jobs:
                     if (client_id or "") != (j["client_id"] or ""):
                         continue
                     j["status"] = "delivered"
+                    j["_lease_ts"] = time.time()
+                    j["_lease_attempts"] = int(j.get("_lease_attempts") or 0) + 1
                     self.queue.remove(jid)
                     try:
                         _runtime_store.step_transition(jid, "delivered")
@@ -288,7 +308,14 @@ class _Jobs:
                 left = deadline - time.time()
                 if left <= 0:
                     return None
-                self.lock.wait(left)
+                # 1s 内部 tick：若有已派发只读任务在等 6s 回收窗口，可在 1s 粒度醒来重投；不触发任何 DB 写或心跳计数。
+                has_delivered = False
+                if client_id:
+                    for j in self.jobs.values():
+                        if j.get("status") == "delivered" and j.get("client_id") == client_id and not j.get("cancel_requested") and int(j.get("_lease_attempts") or 1) < 2 and not _runtime_store.is_write_op(j.get("op") or ""):
+                            has_delivered = True
+                            break
+                self.lock.wait(min(left, 1.0) if has_delivered else left)
 
     def cancel(self, jid):
         """v0.33.0/v0.35.0 取消（SPEC-002 §4）→ True | False | "ignored" | "unknown"

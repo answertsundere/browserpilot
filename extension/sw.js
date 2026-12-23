@@ -2672,11 +2672,26 @@ async function _imSendBrowserOp(a) {
   if (!rs.ok) return rs;
   const spec = rs.spec;
   if (!spec.input || !spec.input.selector) return { ok: false, error: "E_NO_INPUT", code: "E_NO_INPUT", retryable: false };
-  const tabId = Number(a.tab_id || 0) || await activeTabId();
+  // 目标标签选择（写操作关键安全边界）：显式 tab_id 优先；未指定时（典型场景为 Hub 审批卡点击「批准发送」，此刻前台标签是 Hub 本身）
+  // 必须优先路由到当前已打开、URL 匹配本规格（且命中可选 input.urlAllow）的 IM 会话标签，绝不能盲目取 activeTabId 把 Hub 当发送目标报 E_FRAME 或误注入其他前台页。
+  const urlAllowed = (u) => !(Array.isArray(spec.input.urlAllow) && spec.input.urlAllow.length) ||
+    spec.input.urlAllow.some((p) => { try { return new RegExp(p).test(u || ""); } catch (_) { return false; } });
+  let tabId = Number(a.tab_id || 0) || 0;
+  if (!tabId) {
+    try {
+      const all = await chrome.tabs.query({});
+      const matched = (all || []).filter((x) => x && /^https?:/i.test(x.url || "") && specMatches(spec, x.url || "") && urlAllowed(x.url || ""));
+      if (matched.length) {
+        matched.sort((x, y) => ((y.active ? 1 : 0) - (x.active ? 1 : 0)) || (Number(y.lastAccessed || 0) - Number(x.lastAccessed || 0)) || (Number(y.id || 0) - Number(x.id || 0)));
+        tabId = matched[0].id;
+      }
+    } catch (_) {}
+  }
+  if (!tabId) tabId = await activeTabId();
   if (!tabId) return { ok: false, error: "no_tab", code: "no_tab" };
   let tab = null; try { tab = await chrome.tabs.get(tabId); } catch (_) {}
   if (!tab) return { ok: false, error: "tab_gone", code: "tab_gone" };
-  if (!specMatches(spec, tab.url || "")) return { ok: false, error: "E_FRAME", code: "E_FRAME", message: "当前标签 URL 不匹配规格 " + spec.id, spec_id: spec.id };
+  if (!specMatches(spec, tab.url || "")) return { ok: false, error: "E_FRAME", code: "E_FRAME", message: "未找到匹配规格 " + spec.id + " 的 IM 标签页（当前标签 URL 不匹配）", spec_id: spec.id };
   // 写操作 URL 二次白名单校验：urlAllow 存在时当前 URL 必须命中（防在不预期页面发送）
   if (Array.isArray(spec.input.urlAllow) && spec.input.urlAllow.length) {
     const okU = spec.input.urlAllow.some((u) => { try { return new RegExp(u).test(tab.url || ""); } catch (_) { return false; } });
@@ -3093,7 +3108,7 @@ let _relayEpoch = 0;
 let _relayAbort = null;
 try {
   chrome.storage.onChanged.addListener((ch, area) => {
-    if (area === "local" && (ch.dash || ch.token || ch.clientId)) {
+    if (area === "local" && ((ch.dash && ch.dash.newValue !== ch.dash.oldValue) || (ch.token && ch.token.newValue !== ch.token.oldValue) || (ch.clientId && ch.clientId.oldValue && ch.clientId.newValue && ch.clientId.oldValue !== ch.clientId.newValue))) {
       _relayEpoch++;
       if (_relayAbort) { try { _relayAbort.abort(); } catch (_) {} }
     }
