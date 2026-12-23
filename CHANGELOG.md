@@ -2,6 +2,56 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.34.0 — Runtime Control Plane (environment registry, generation-guarded heartbeat, centre-side gating, in-flight cancel & late results) + v0.33.1 speed & anti-stall hardening
+
+*Ships the Runtime Control Plane (staged internally as v0.33.0) together with the v0.33.1 speed & anti-stall hot-fix line and the v0.32.1 hot-fixes — both folded in, see the end of this section.*
+
+### Environment registry (`server/runtime_store.py` + `extension/runtime_agent.js`, SPEC-001)
+- **Every browser (and every CDP terminal) is a first-class *environment*** with a stable identity: `env_id` (normalised label, e.g. `pc-a`), `client_id` (`ext-xxxxxxxx`, derived from a persisted per-install `installId` — never from the profile path), `connection_id` (new on every service-worker start) and a monotonically increasing `generation`.
+- **Registration is idempotent per `connection_id`**. A new connection for the same `env_id` bumps the generation and marks the old connection `superseded`; if a `client_id` is re-bound to another environment the older one goes `offline` (`client_id_rebound`). Every transition is written to `env_events`.
+- **Heartbeat rides the existing `jobs/next` long-poll** (`&gen=&conn=`), zero new polling endpoints. A poll with a stale generation / ended connection is answered with `{"revoked":true,"reason":"E_STALE_GENERATION"|"E_STALE_CONNECTION"}` and the extension re-registers itself. Legacy clients that never registered (no `gen`/`conn`) keep the exact 0.32 behaviour.
+- **Capability handshake**: `caps` carries `protocol_version: 3`, the extension's tool list (`open/click/type/key/extract/...`), `spec_versions` (`SPEC-001/002`), `background_capture`, `persistent_outbox` and `transports`. **Open-source edition defaults `envRegistry: true`, `envMode: "focus"`**; it uses the already-configured backend (`dash`), so a personal local setup needs zero extra configuration.
+- **Centre-side gate before dispatch** (`POST /api/ext/jobs/submit`): `target {env_id | client_id | tags}` resolves exactly one environment (ambiguous tag sets → `400 E_TARGET_AMBIGUOUS`), then `gate()` checks caps (`E_CAP_MISSING`, `E_SPEC_STALE`) and state (`E_ENV_STATE`): paused / human-taken-over / cooling-down / offline environments reject **write** operations with **409** while read-only ops (`snapshot`, `extract`, `tabs`, …) still pass. Submitting by bare `client_id` hits the same gate.
+- **Environment actions**: `pause_ai`, `resume_ai`, `handover`, `handback`, `cooldown {seconds}`, `clear_cooldown`, `sync_bundle` → `POST /api/ext/envs/<id>/action`; `GET /api/ext/envs`, `/api/ext/envs/<id>`, `/api/ext/envs/events?limit=`, `/api/ext/envs/caps`.
+- **Background mode (no focus stealing)**: Options → 「环境注册」 → *background* (`envMode`). In that mode every path that used to bring a tab to the front — `open` (reuse, update, create), `followTab`, `vision`, `regionPick`, `record` — is gated by `_mayBringToFront(reason)`; only genuine operator gestures (`reason === "operator"`) still focus. The mode is re-read on every `browserOp` and on `chrome.storage.onChanged`, so switching takes effect on the next action. The open-source extension registers itself on startup via the relay loop (`RuntimeAgent.ensure()`), no UI step required.
+- **Hub tab 「🖥 环境矩阵」** at `/api/ext/hub`: KPI cards (total / online / human / cooldown / background), multi-select environment table, action dropdown (pause / resume / cooldown / clear cooldown / sync bundle), live event feed, 10 s auto-refresh.
+- **CDP terminals (fleet companion) register through the same API** with `transports: ["cdp-terminal"]`, `mode: "background"`, `background_capture: true` — so scripted terminals and operator browsers appear in one matrix and obey the same gate.
+
+### Job lifecycle: cancel, late results, idempotency (`_Jobs` in `server/ext_api.py`, SPEC-002)
+- **Cancel**: `POST /api/ext/jobs/<id>/cancel`. *Pending* jobs are voided immediately; *delivered* jobs get `cancel_requested: true` and the centre queues a control marker that is delivered on the environment's next poll (`cancels: [{id}]`).
+- **In-flight cancel really interrupts running work**: while a job executes, the relay loop no longer blocks the only long-poll — it runs a parallel `jobs/next?wait=0&ctrl_only=1` control poll every 400 ms (the server answers it **without** dequeuing jobs, so new jobs are never swallowed), and `runJob` races the operation against a 150 ms cancel watcher. A 12-second `wait` is cancelled and reported as `{"ok":false,"cancelled":true}` within ~0.5 s.
+- **Late results**: a result arriving after the centre's `job_timeout` is still recorded (`done_late`), unless the job was cancelled → `cancelled` (a cancel never revives).
+- **Idempotency key**: `jobs/submit {dedupe: "<key>"}` returns the same job for the same key, so retries after a client timeout do not double-send.
+
+### Fixed in this release
+- `runtime_store.register` wrote no `connections` row on first insert, so re-registering the same connection bumped the generation (fixed).
+- `POST /api/ext/envs/<id>/action` crashed the handler (`too many values to unpack`) because `env_action` returns a bare dict on success (fixed).
+- `jobs/submit` by bare `client_id` bypassed the pause/cooldown gate (fixed).
+- Background mode was only read at service-worker start, so toggling it in Options did not apply to the next `open` (fixed).
+- The cancel watcher mis-read the control poll as failed because `dashFetch.ok` was `false` for the (normal) `{"ok":false,"empty":true}` control body (fixed).
+- `test_v031` 1b asserted the *extra* Stealth domain before the asynchronous `storage.onChanged → updateContentScripts` re-sync had landed (test now polls ≤5 s for the domain to appear; intent unchanged).
+
+### v0.32.1 hot-fixes (folded in)
+- Slider/captcha detector no longer flags ordinary search/filter/login dialogs as a verification challenge (requires a slider-specific role/class/handle), avoiding false human-handoff stops.
+- Page settle: `net_idle_ms: 0` (or `network_idle: false`) disables network-idle waiting; `interactive: true` accepts `document.readyState === "interactive"`; MutationObserver ignores the extension's own overlay/marks DOM; DOM signature is a stable FNV-1a hash over the whole text instead of a length/prefix heuristic.
+- Side-panel handoff: the resume message carries the handoff tab id and the verified URL so the model continues on the right tab.
+- Client-side hard timeout for `runJob` so a hung `executeScript` can never block the relay queue (final budgets in the v0.33.1 section below).
+
+### v0.33.1 hot-fixes — speed & anti-stall (folded in)
+- **Speed discipline in the model prompts** (zh + en, rules 10/13): no routine `browser_wait` after actions that already settle and verify; batch 2–6 predictable steps into one `browser_do`; reuse the current `tab_id` via in-place `goto`; ordinary pop-overs (search drop-downs, command palettes) are **not** captcha challenges — dismiss with Escape and continue; after any timeout never re-send the same click/type/key blindly (check `browser_tabs` + `browser_snapshot(tab_id=…)` first).
+- **Dead-tab breaker (client)**: a tab whose `executeScript` channel hangs is marked bad for a short window (`_tabBadUntil`); `_pageCall` short-circuits subsequent page ops with `tab_unresponsive` / `timeout_scope: "tab_breaker"` instead of piling up 4.5 s injection timeouts. `open` on that tab clears the breaker. Injection budget tightened to 4.5 s.
+- **Faster settle, same safety**: adaptive re-probe 220 ms (was 450 ms); click / key / type settle budgets 350 / 260 / 240 ms (clamped 60–1500 ms); batch sub-steps get their own `_subB` timeout and report `step_timeout`.
+- **Snapshot guard**: an empty page response is reported as `snapshot_page_not_ready` (never as a successful empty snapshot). Takeover FX runs fully async in all phases (800 ms).
+- **Relay loop never dies silently**: `startRelayLoop()` guard (single instance, restart 2 s after a crash, `finally` clears the flag); the normal empty heartbeat `{"ok":false,"empty":true}` is no longer counted as a relay failure.
+- **Client hard timeout budgets** (`runJob`): single op 16 s, batch 18–48 s (4.5 s × steps), other kinds 30 s; a timed-out tab is marked bad so the next action does not repeat the dead path.
+- **Server relay timeouts** (`_run_relay`): `job_timeout` default 30 s, per-op caps — ordinary 22 s, `open`/`wait` 25 s, batch 12–42 s — so a stalled extension no longer pins a conversation for 150 s × 2.
+- **Clearer failure wording** (`_friendly_relay_error`): condition timeout ≠ dead tab ≠ relay timeout; `tab_breaker` / `sub_step` scopes are transient; `message` is rewritten while the raw `error` is preserved for the model.
+- **Conversation pruning** `_conv_prune_step(keep=8, batch=8)`: tool results are folded in bounded chunks so long sessions shrink without truncating the newest steps.
+- **Tool schema polish**: `browser_open timeout_ms` clamped 1000–20000; `browser_click wait_ms` default 500, `browser_key wait_ms` 300/260 documented.
+
+### Tests & CI
+- `tests/test_v033_runtime.py`: unit contracts (register idempotency & generation bump, revoked heartbeat, gate matrix, `resolve_target`, job cancel / late / dedupe, HTTP routes incl. Origin 403, submit gate, cancel marker delivery, stale-generation revoked, companion-style registration) plus a **real 2-Chrome E2E** (two environments register from one centre → background mode keeps the operator's tab in front → `pause_ai` rejects writes with 409 while read-only passes → an in-flight job is cancelled and reported `cancelled` → stale generation is revoked and re-register bumps → Hub renders the environment matrix with parseable inline JS).
+- CI runs `python tests/test_v033_runtime.py --no-browser`; `server/runtime_store.py` is AST-checked like the other modules.
 ## v0.32.0 — Component Flywheel (multi-computer UI mining, cross-machine verification & self-healing recipes)
 
 ### Component Flywheel (`extension/component_flywheel.js` + `server/component_hub.py`)

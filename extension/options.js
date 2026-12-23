@@ -3,7 +3,7 @@
   const $ = (s) => document.querySelector(s);
   const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false };
   const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "BrowserPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:18765" };
-  const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "", inputBackend: "auto", stealthDomainsExtra: "", hardCooldownMin: 20, quotaPerMin: 180, cdpIdleSec: 25, sycmExtremeStealth: false, flywheelEnabled: true, flywheelAutoProbe: true, flywheelDomains: "", flywheelNodeLabel: "" };
+  const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "", inputBackend: "auto", stealthDomainsExtra: "", hardCooldownMin: 20, quotaPerMin: 180, cdpIdleSec: 25, sycmExtremeStealth: false, flywheelEnabled: true, flywheelAutoProbe: true, flywheelDomains: "", flywheelNodeLabel: "", envLabel: "", envTags: "", envMode: "" };
   const THEME = window.__agentTheme;
 
   document.title = (PROFILE.brandFull || PROFILE.brandName || "BrowserPilot") + " · 设置";
@@ -115,6 +115,40 @@
         else fillStatus("同步未成功：" + ((r && r.error) || "中心未开启或不可达"));
       });
     };
+  })();
+
+
+  // ---- v0.33.0 环境注册卡片
+  (function initEnvCard() {
+    const $f = (id) => document.getElementById(id);
+    if (!$f("env-save")) return;
+    function fillStatus(extra) {
+      chrome.runtime.sendMessage({ type: "envStatus" }, (st) => {
+        if (!st || !st.ok) { $f("env-status").textContent = extra || "无法读取注册状态（确认扩展已重载）"; return; }
+        $f("env-status").textContent =
+          "环境 ID：" + st.env_id + " · 代数：" + st.generation + " · 连接：" + (st.connection_id || "（未注册）") + "\n" +
+          "client_id：" + st.client_id + " · 模式：" + st.mode + (st.mode === "background" ? "（AI 不置前）" : "") + "\n" +
+          "中心注册：" + (st.registered ? "已注册" : "未注册（看板地址保存后会自动注册）") + (st.revoked ? " · 曾被新连接顶替，已重新注册" : "") +
+          " · 协议 v" + st.protocol_version + " · 扩展 v" + st.extension_version + (extra ? "\n" + extra : "");
+      });
+    }
+    chrome.storage.local.get({ envLabel: "", envTags: "", envMode: "" }, (es) => {
+      $f("env-label").value = es.envLabel || "";
+      $f("env-tags").value = es.envTags || "";
+      $f("env-mode-background").checked = es.envMode === "background";
+      fillStatus();
+    });
+    $f("env-save").onclick = () => {
+      const mode = $f("env-mode-background").checked ? "background" : "focus";
+      chrome.storage.local.set({ envLabel: $f("env-label").value.trim(), envTags: $f("env-tags").value.trim(), envMode: mode }, () => {
+        chrome.runtime.sendMessage({ type: "envSetMode", mode }, (r) => {
+          $f("env-msg").textContent = (r && r.ok) ? "已保存，环境 " + mode + " 模式生效" : "保存失败";
+          setTimeout(() => { $f("env-msg").textContent = ""; }, 2500);
+          setTimeout(fillStatus, 800);
+        });
+      });
+    };
+    $f("env-status-btn").onclick = () => fillStatus();
   })();
 
   chrome.storage.local.get(DEF, (s) => {

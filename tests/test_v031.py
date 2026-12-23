@@ -39,7 +39,7 @@ for _p in (os.path.join(ROOT, "server"), ROOT):
 def test_v031_contracts():
     import ext_api as api
 
-    assert api.VERSION == "0.32.0", api.VERSION
+    assert api.VERSION == "0.34.0", api.VERSION
 
     def props_of(tool_name):
         for t in api.TOOLS:
@@ -291,13 +291,15 @@ document.getElementById('delete-btn').addEventListener('click', () => fetch('/ap
                   if (!relayOn) relayLoop();
                   return true;
                 }""", dash_url)
+                regs = []
                 for _ in range(50):
-                    regs = sw.evaluate("() => chrome.scripting.getRegisteredContentScripts({ids:['bp-api-sense-main']})")
-                    if regs:
+                    regs = sw.evaluate("() => chrome.scripting.getRegisteredContentScripts({ids:['bp-api-sense-main']})") or []
+                    ex_m = (regs[0].get("excludeMatches") or []) if regs else []
+                    # 启动即注册的是“仅内置域”；storage.onChanged 触发的重同步是异步链，这里等到自定义域真正落到 excludeMatches 为止（<=5s）
+                    if any("stealth.test" in e for e in ex_m):
                         break
                     time.sleep(0.1)
                 assert regs, "dynamic api_sense content script not registered"
-                ex_m = regs[0].get("excludeMatches") or []
                 assert any("stealth.test" in e for e in ex_m), ex_m
                 assert any("taobao.com" in e for e in ex_m), ex_m
                 assert any("tmall.com" in e for e in ex_m), ex_m

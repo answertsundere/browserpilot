@@ -29,3 +29,4 @@ sentinels/
 # Component flywheel runtime SQLite (never commit)
 server/component_flywheel.db*
 component_flywheel.db*
+server/runtime.db*

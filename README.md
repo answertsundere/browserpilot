@@ -134,6 +134,14 @@ When one operator's Chrome hits a UI quirk (a popup overlay covering the target,
 - **Zero-LLM local self-heal**: once an `active` recipe is pulled (every 3 minutes via alarm, on demand, or after a probe completes), the extension uses it directly on the next matching stuck action — runs the recipe's live steps and retries once, **0 model tokens**. Success/failure feedback is reported back; recipes with repeated live failures roll back automatically, and manual rollback/reject removes them from every client on the next sync.
 - **Hub & mining pools**: open `http://127.0.0.1:18765/api/ext/hub` → **「🧩 组件飞轮」** to see online computer nodes (click a name to set a friendly label like "运营-小张"), target a specific computer to mine components on its currently open pages, inspect recipe DSL JSON, dispatch verification, promote or rollback. Mined components also populate a shared component pool (`component_pool`) for future locator resolution.
 
+### 🖥 Runtime Control Plane — one centre, many browsers, no focus stealing, real cancel, v0.33.1 speed & anti-stall hardening (new in v0.34.0)
+When more than one Chrome profile / computer is attached to the same backend, BrowserPilot now treats each one as a named **environment** (`env_id` + stable `client_id` + `connection_id` + `generation`) instead of an anonymous `client_id`:
+- **Registry & heartbeat with zero new polling**: `extension/runtime_agent.js` registers on startup (`POST /api/ext/envs/register`, idempotent per connection); the existing `jobs/next` long-poll carries `gen`/`conn`, and a stale generation is answered with `revoked` so a half-dead service worker can never execute tasks.
+- **Centre-side gate**: `POST /api/ext/jobs/submit` accepts `target {env_id | client_id | tags}` and rejects **write** operations for paused / human-taken-over / cooling-down environments with `409 E_ENV_STATE` (read-only still passes), checks capability and spec versions before dispatch, and supports a `dedupe` key.
+- **Cancel that actually interrupts**: `POST /api/ext/jobs/<id>/cancel` voids pending jobs and interrupts running ones (a parallel control poll + a cancel watcher inside the relay loop); late results are recorded as `done_late`, cancelled jobs stay `cancelled`.
+- **Background mode** (Options → 「环境注册」): AI-opened tabs never steal focus — only genuine operator gestures do. Toggling applies on the next action.
+- **Hub tab 「🖥 环境矩阵」**: KPI cards, multi-select table, pause / resume / cooldown / clear cooldown / sync bundle actions and a live event feed. CDP terminals (fleet companion) register through the same API and appear in the same matrix.
+- **Endpoints**: `GET /api/ext/envs`, `GET /api/ext/envs/<id>`, `GET /api/ext/envs/events`, `GET /api/ext/envs/caps`; `POST /api/ext/envs/register`, `POST /api/ext/envs/<id>/action`. Only identity, labels, tags, capabilities and state are stored (`server/runtime.db`) — never page content or credentials. See [specs/](specs/) for SPEC-001/002/003.
 ### 🔌 API Sense Replay (`browser_api`)
 - Records the read-only XHR/fetch templates a page already makes (headers `Cookie`, `Authorization`, `sign`, `token` stripped; URL credentials masked).
 - Replays 1–10 pages with `page` / `pageSize` substitution at 300–3000 ms intervals, halting immediately on `401/403`, login redirects or non-JSON responses.
@@ -163,6 +171,7 @@ When one operator's Chrome hits a UI quirk (a popup overlay covering the target,
 │    ├─ skill_engine.py    Trace-to-Skill 2.0 compile / slot binding / self-heal       │
 │    ├─ sentinel.py        Edge-triggered monitors & background probe dispatch        │
 │    ├─ component_hub.py   Component flywheel: cross-PC verification & recipe packs    │
+│    ├─ runtime_store.py   Environment registry / generation / gate (runtime.db)           │
 │    ├─ hub_studio.py      Local Hub UI (/api/ext/hub)                                 │
 │    └─ artifact_studio.py HTML / XLSX (stdlib OOXML fallback) / SVG deliverables      │
 └─────────────────────────────────────────────────────────────────────────────────────┘
@@ -179,6 +188,8 @@ When one operator's Chrome hits a UI quirk (a popup overlay covering the target,
 | `GET /api/ext/hub` | Local management Hub (activity, issues, members, SOPs, skills, sentinel) |
 | `GET /api/ext/release`, `GET /api/ext/release/download` | Extension self-update metadata and package download |
 | `GET/POST /api/ext/components/*` | Component flywheel (`summary`/`nodes`/`recipes`/`signatures`/`reports`/`probes`/`pool`/`bundle` GET; `report`/`probe/claim`/`probe/result`/`recipe/feedback`/`admin` POST) |
+| `GET /api/ext/envs*`, `POST /api/ext/envs/register`, `POST /api/ext/envs/<id>/action` | Runtime control plane: environment registry, events, caps; register / pause_ai / resume_ai / handover / cooldown / sync_bundle |
+| `POST /api/ext/jobs/submit`, `POST /api/ext/jobs/<id>/cancel` | Dispatch to one environment (`target {env_id\|client_id\|tags}`, `dedupe`) with centre-side gating; cancel pending or in-flight jobs |
 
 ---
 
@@ -189,6 +200,7 @@ When one operator's Chrome hits a UI quirk (a popup overlay covering the target,
 - **Strict browser routing**: relay jobs require a non-empty `client_id` (no broadcast tasks) and job results are verified against the submitting `client_id` so two Chrome profiles can never steal each other's jobs.
 - **Passwords stay local**: account passwords live in `chrome.storage.local`. Password fields trigger a human handoff (`password_field`) unless you explicitly allow auto-fill in your local policy; typed password values are masked in recorded workflows (`***`) and never written into skill files or traces in plaintext.
 - **Component flywheel is opt-in and data-minimized**: open-source builds default `flywheelEnabled: false`. Even when enabled, only structural element fingerprints (tag/role/sanitized classes/selector hint) and stuck-type metadata go to the configured hub (`dash`) — never input values, passwords, cookies or screenshots. Recipes are pure JSON DSL (no JS) with SHA-256 integrity checks and multi-computer promotion.
+- **Runtime control plane stores identity only**: `runtime.db` keeps `env_id`, `client_id`, `connection_id`, generation, label, tags, capability list and status words — never page content, input values or credentials. Registration and actions sit behind the same `BP_TOKEN` auth and Origin guard as every `/api/ext/*` route.
 - **What goes to the model**: page snapshots (DOM summaries, item text, bounding boxes), tool results and conversation context go to **the model endpoint you configure** (`ai_url`). Set up a local Ollama/vLLM endpoint if you want zero data leaving your LAN.
 
 ---
@@ -205,6 +217,7 @@ python -X utf8 tests/test_v031.py
 python tests/test_suite.py --no-browser
 python tests/test_v031.py --no-browser
 python tests/test_v032_flywheel.py --no-browser   # Component flywheel contracts (add without --no-browser for real 3-Chrome E2E)
+python tests/test_v033_runtime.py --no-browser   # Runtime control plane contracts (add without --no-browser for real 2-Chrome E2E)
 
 # Build extension zip into dist/ (runs built-in forbidden-token leak audit)
 python build.py

@@ -522,7 +522,9 @@
           if (isModalLike && _ovLiveContent(cur)) {
             const tx = String(cur.innerText || "").replace(/\s+/g, " ").trim();
             if (tx && tx.length <= 400 && VERIFY_TEXT_RE.test(tx)) return true;
-            if (cur.querySelector && cur.querySelector("iframe, input[type='text'], button, [role='slider'], [class*='slide-btn']")) return true;
+            // v0.32.1 防误报：普通搜索/筛选/登录对话框（如 GitHub Quick search）也有 input/button/iframe，
+            // 必须含滑块专属角色/类名/滑块把手才判验证，不能仅凭「弹窗里有输入框或按钮」触发人工接管停轮。
+            if (cur.querySelector && cur.querySelector("[role='slider'], [class*='slide-btn'], [class*='btn_slide'], [class*='slider-btn'], [class*='nc_iconfont'], [id*='nc_'], [class*='geetest_slider'], [class*='slider-captcha'], [class*='drag-verify'], [class*='baxia-']")) return true;
           }
           const ns = cur.nextElementSibling;
           if (ns && vis(ns) && /baxia|punish|captcha|verify/i.test(String(ns.className || "") + " " + String(ns.id || "")) && _ovLiveContent(ns)) return true;
@@ -555,8 +557,12 @@
       try {
         pw = document.querySelectorAll('input[type="password"]').length;
         pay = Array.from(document.querySelectorAll("form")).some((f) => {
-          const parts = Array.from(f.querySelectorAll("input,select")).map((i) => (i.getAttribute("name") || "") + " " + (i.getAttribute("placeholder") || "") + " " + (i.id || ""));
-          return /card|cvv|ccv|bank|pay|alipay|wxpay|支付宝|银行卡|支付|信用卡/i.test((f.id + " " + f.className + " " + (f.getAttribute("name") || "") + " " + parts.join(" ")).slice(0, 600));
+          // v0.32.1 防误判支付表单：去掉通用 UI 卡片类名（ant-card 等），只认真实卡号/CVV/银行卡/收银台字段
+          const cls = String(f.className || "").replace(/\b(ant|el|ivu|next|bc|mui|at)-card\b/gi, " ");
+          const inputs = Array.from(f.querySelectorAll("input,select")).filter((i) => { const tp = String(i.type || "").toLowerCase(); return tp !== "hidden" && tp !== "submit" && tp !== "button"; });
+          const fMeta = (f.id + " " + cls + " " + (f.getAttribute("name") || "") + " " + (f.getAttribute("action") || "")).slice(0, 400);
+          const iMeta = inputs.map((i) => (i.getAttribute("name") || "") + " " + (i.getAttribute("placeholder") || "") + " " + (i.id || "") + " " + String(i.getAttribute("autocomplete") || "")).join(" ").slice(0, 600);
+          return /(cvv|ccv|cvc|bankcard|bank[-_ ]card|card[-_ ]?num(ber)?|cc[-_ ]?num(ber)?|cc-number|cardnumber|exp[-_ ]?(month|year|date)|cc-exp|iban|alipay|wxpay|unionpay|支付宝|银行卡|信用卡|支付密码)/i.test(fMeta + " " + iMeta);
         });
         cap = Array.from(document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[id*="verify" i],[class*="verify-code" i],[class*="nc_icon" i],[class*="slide-verify" i],[id*="geetest" i],[class*="geetest" i],[class*="baxia-dialog" i],[class*="baxia-punish" i],[class*="nc_wrapper" i],[class*="cf-turnstile" i],[class*="g-recaptcha" i],[class*="h-captcha" i],[class*="sec-verify" i],[class*="waf-verify" i],iframe[src*="captcha" i],iframe[src*="punish" i],iframe[src*="baxia" i],iframe[src*="recaptcha" i],iframe[src*="hcaptcha" i],iframe[src*="turnstile" i],[class*="vcode" i],[id*="vcode" i]')).some((el) => { try { if (!vis(el)) return false; const tg = String(el.tagName || '').toUpperCase(); return tg === 'IFRAME' || /iframe/i.test(el.tagName) ? _ovLiveContent(el) : isVerifyOverlay(el); } catch (_) { return false; } });
         otp = Array.from(document.querySelectorAll("input[maxlength]")).filter((i) => {
@@ -1093,7 +1099,7 @@
       return new Promise((resolve) => {
         const t0 = Date.now(); let last = Date.now(), done = false, obs = null, iv = null, to = null;
         let lastNet = Date.now(), netCount = 0, poNet = null, netIv = null;
-        const netIdleMs = spec.network_idle === false ? 0 : Math.max(0, Number(spec.net_idle_ms != null ? spec.net_idle_ms : 300) || 0);
+        const netIdleMs = (spec.network_idle === false || spec.net_idle_ms === 0) ? 0 : (spec.net_idle_ms != null ? Math.max(0, Number(spec.net_idle_ms) || 0) : (spec.use_net_idle === true ? 300 : 0));
         if (netIdleMs > 0) {
           try {
             netCount = (performance.getEntriesByType("resource") || []).length;
@@ -1119,7 +1125,7 @@
           resolve(Object.assign({ ok, ready: ok, ms: Date.now() - t0, net_idle_ms: netIdleMs, net_requests: netCount }, extra || {}));
         };
         const ready = () => {
-          if (document.readyState !== "complete") return false;
+          if (spec.interactive === false ? document.readyState !== "complete" : (document.readyState !== "complete" && document.readyState !== "interactive")) return false;
           if (spec.selector) { try { if (!document.querySelector(String(spec.selector))) return false; } catch (_) { return false; } }
           if (spec.text) { try { if (!((document.body && document.body.innerText) || "").includes(String(spec.text))) return false; } catch (_) { return false; } }
           return true;
@@ -1131,9 +1137,17 @@
           if (netIdleMs > 0 && Date.now() - lastNet < netIdleMs) return;
           finish(true, { net_idle: true });
         };
+        const _isFxNode = (n) => {
+          try {
+            const el = n && (n.nodeType === 1 ? n : n.parentElement);
+            return !!(el && el.closest && el.closest("#__yh-agent-takeover__,#__yhMarks,[data-bp-fx]"));
+          } catch (_) { return false; }
+        };
         try {
-          obs = new MutationObserver(() => { last = Date.now(); });
-          obs.observe(document.documentElement || document, { subtree: true, childList: true, attributes: true, characterData: true });
+          obs = new MutationObserver((ms) => {
+            for (let i = 0; i < ms.length; i++) { if (!_isFxNode(ms[i].target)) { last = Date.now(); return; } }
+          });
+          obs.observe(document.documentElement || document, { subtree: true, childList: true, characterData: true });
         } catch (_) {}
         iv = setInterval(check, 80);
         to = setTimeout(() => finish(false, { error: "timeout", readyState: document.readyState }), timeout);
@@ -1666,10 +1680,18 @@
     if (op === "probe") {
       // 0.15.0 动作前后指纹：点击/输入前后各读一次，比较 url/标题/正文/表单值/元素数，给模型「页面变没变」的确定答案
       let tx = ""; try { tx = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ").trim(); } catch (_) {}
-      let vsum = 0; try { for (const el of document.querySelectorAll("input,textarea,select")) vsum += String(el.value || "").length + (el.checked ? 1 : 0); } catch (_) {}
-      let n = 0; try { n = collectAll(300).length; } catch (_) {}
+      let vsum = 0; try {
+        let vh = 2166136261;
+        for (const el of document.querySelectorAll("input,textarea,select")) {
+          const v = String(el.value || "");
+          for (let i = 0; i < v.length; i++) { vh ^= v.charCodeAt(i); vh = Math.imul(vh, 16777619); }
+          vh = Math.imul(vh ^ (el.checked ? 1 : 0) ^ (el.disabled ? 2 : 0), 16777619);
+        }
+        vsum = vh >>> 0;
+      } catch (_) {}
+      let n = 0; try { n = document.getElementsByTagName("*").length; } catch (_) {}
       return { ok: true, url: location.href, title: document.title, len: tx.length, head: tx.slice(0, 160), vsum: vsum,
-               sig: hashStr(location.href + "\n" + document.title + "\n" + tx.length + "\n" + tx.slice(0, 600) + "\n" + vsum + "\n" + n), n };
+               sig: hashStr(location.href + "\n" + document.title + "\n" + tx.length + "\n" + tx + "\n" + vsum + "\n" + n), n };
     }
     if (op === "check") { const found = a ? !!document.querySelector(a) : (document.body && document.body.innerText || "").includes(String(b || "")); return { ok: true, found }; }
     if (op === "patch") return patchApply(a);

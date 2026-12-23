@@ -4,6 +4,9 @@
   flywheelEnabled: false,
   flywheelAutoProbe: false,
   flywheelDomains: [],
+  // v0.33.0 环境注册（M1）：focus 保持原有前台跟随行为；background 供无人值守多开使用（AI 不置前、不抢焦点）。
+  envRegistry: true,
+  envMode: "focus",
   stealthDomains: ["taobao.com", "tmall.com", "alipay.com", "alimama.com"],
   inputBackend: "auto",
   edition: "open",

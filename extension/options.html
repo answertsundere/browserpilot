@@ -211,7 +211,7 @@
       <a href="#theme-card" class="active">外观与主题</a>
       <a href="#conn-card">看板与身份</a>
           <a href="#ai-card">AI 模型与技能</a>
-      <a href="#safety-card">安全护栏</a><a href="#exec-card">执行与隐身</a><a href="#flywheel-card">组件飞轮</a>
+      <a href="#safety-card">安全护栏</a><a href="#exec-card">执行与隐身</a><a href="#flywheel-card">组件飞轮</a><a href="#env-card">环境注册</a>
       <a href="#acct-card">站点账号库</a>
       <a href="#fleet-card">蜂群终端</a>
       <a href="#cap-card">能力与诊断</a>
@@ -378,6 +378,29 @@
       <span class="msg" id="flywheel-msg"></span>
     </div>
     <div id="flywheel-status" style="font-size:12px;color:var(--text-secondary,#64748b);line-height:1.7;white-space:pre-wrap"></div>
+  </section>
+
+
+  <section class="card" id="env-card">
+    <h2>环境注册（多浏览器 / 多电脑身份与模式）<span class="hint">v0.33.0</span></h2>
+    <p class="hint">每个浏览器实例向中心注册一个稳定身份（环境 ID + 代数 + 连接），中心据此派发任务、识别「旧连接被新连接顶替」并决定 AI 是否允许把页面置前。<strong>后台模式</strong>下 AI 不切换标签、不聚焦窗口、不抢你的鼠标键盘，适合无人值守多开。</p>
+    <div class="row">
+      <label for="env-label">环境备注名（中心「环境矩阵」里显示，例如：运营-张三 / 客服机-B）</label>
+      <input id="env-label" type="text" maxlength="40" placeholder="留空则自动生成">
+    </div>
+    <div class="row">
+      <label for="env-tags">标签（k:v 或 k=v，逗号分隔；中心可按标签路由任务，例如 role=ops room=b1）</label>
+      <input id="env-tags" type="text" placeholder="role=ops, room=b1">
+    </div>
+    <div class="row">
+      <label><input id="env-mode-background" type="checkbox" style="width:auto;margin-right:6px">后台模式（AI 不置前、不抢焦点；人工点击页面上的按钮不受影响）</label>
+    </div>
+    <div class="row">
+      <button type="button" class="primary" id="env-save">保存并重新注册</button>
+      <button type="button" class="ghost" id="env-status-btn">查看注册状态</button>
+    </div>
+    <div class="row"><span class="msg" id="env-msg"></span></div>
+    <div id="env-status" style="font-size:12px;color:var(--text-secondary,#64748b);line-height:1.7;white-space:pre-wrap"></div>
   </section>
 
   <section class="card" id="acct-card">

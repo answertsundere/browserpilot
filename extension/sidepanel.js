@@ -961,12 +961,16 @@
     const sigEl = card.querySelector(".ho-sig");
     let liveSignal2 = isSkillHeal;
     let pollTimer = null;
+    const handoffTabId = Number(data.tab_id || 0) || null;
+    let verifiedHandoffUrl = "";
 
     async function confirmSignal2() {
       if (card.dataset.done === "1") return;
       try {
         const ctx = lastCtx || {};
-        const snap = await chrome.runtime.sendMessage({ type: "browserOp", op: "snapshot", args: { tab_id: ctx.tab_id || undefined, max_chars: 700 } });
+        const targetTid = handoffTabId || ctx.tab_id || undefined;
+        const snap = await chrome.runtime.sendMessage({ type: "browserOp", op: "snapshot", args: { tab_id: targetTid, max_chars: 700 } });
+        if (snap && snap.url) verifiedHandoffUrl = String(snap.url);
         const cap = (snap && snap.capabilities) || {};
         const u = String((snap && (snap.url || (snap.page && snap.page.url))) || ctx.url || "");
         const hasOv = !!(cap.verification_overlay || cap.has_verification_overlay || (snap && snap.verification_overlay));
@@ -1017,7 +1021,7 @@
         ? "当前页面已确认无验证弹层，请直接继续完成我刚才的任务（禁止再次声称存在验证，若遇失败请换定位方式继续执行）。"
         : resumeDefault);
       needsHistorySummary = true;
-      send(rt || resumeDefault);
+      send(rt || resumeDefault, handoffTabId ? { tab_id: handoffTabId, url: verifiedHandoffUrl || undefined } : undefined);
     }
 
     btn.addEventListener("click", () => fireResume(null));

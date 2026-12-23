@@ -593,6 +593,7 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
     <button class="nav-tab" data-tab="skills" style="font-weight:600">⚡ 确定性技能库 <span class="cnt" id="cnt-skills">0</span></button>
     <button class="nav-tab" data-tab="sentinel" style="font-weight:600">📡 事件哨兵 <span class="cnt" id="cnt-sentinel">0</span></button>
     <button class="nav-tab" data-tab="components" style="font-weight:600">🧩 组件飞轮 <span class="cnt" id="cnt-components">0</span></button>
+    <button class="nav-tab" data-tab="envs" style="font-weight:600">🖥 环境矩阵 <span class="cnt" id="cnt-envs">0</span></button>
   </div>
 
   <section id="pane-feed">
@@ -729,6 +730,34 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
   </section>
 </div>
 
+
+  <section id="pane-envs" hidden>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px">
+      <div class="card" style="padding:12px"><div class="sub">已注册环境</div><div style="font-size:22px;font-weight:700" id="env-kpi-total">0</div></div>
+      <div class="card" style="padding:12px"><div class="sub">在线</div><div style="font-size:22px;font-weight:700" id="env-kpi-online">0</div></div>
+      <div class="card" style="padding:12px"><div class="sub">人工接管中</div><div style="font-size:22px;font-weight:700" id="env-kpi-human">0</div></div>
+      <div class="card" style="padding:12px"><div class="sub">冷却中</div><div style="font-size:22px;font-weight:700" id="env-kpi-cooldown">0</div></div>
+      <div class="card" style="padding:12px"><div class="sub">后台模式（不抢焦点）</div><div style="font-size:22px;font-weight:700" id="env-kpi-background">0</div></div>
+    </div>
+    <div class="card" style="padding:14px;margin-bottom:14px">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px">
+        <div><b style="font-size:14px">🖥 浏览器环境（每台电脑 / 每个浏览器实例一行）</b>
+          <div class="sub" style="margin-top:2px">状态机：offline / idle / running / human（人工接管：AI 只读）/ cooldown。后台模式下 AI 不置前、不抢焦点；人工接管与冷却只放行只读操作。</div></div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <select class="sel" id="env-act-sel"><option value="pause_ai">暂停 AI（人工接管）</option><option value="resume_ai">恢复 AI</option><option value="cooldown">冷却 10 分钟</option><option value="clear_cooldown">清除冷却</option><option value="sync_bundle">同步配方包（提示）</option></select>
+          <button class="btn" id="env-act-btn" onclick="envActSelected()">对选中环境执行</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">
+        <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.3)"><th style="padding:6px"><input type="checkbox" id="env-sel-all" onclick="envSelAll(this.checked)"></th><th style="padding:6px">环境</th><th style="padding:6px">备注名 / 标签</th><th style="padding:6px">状态</th><th style="padding:6px">模式</th><th style="padding:6px">代数</th><th style="padding:6px">版本 / 协议</th><th style="padding:6px">最近心跳</th><th style="padding:6px">累计任务</th></tr></thead>
+        <tbody id="env-body"><tr><td colspan="9" style="padding:10px">暂无已注册环境（扩展 0.33.0+ 启动后自动注册）</td></tr></tbody>
+      </table></div>
+    </div>
+    <div class="card" style="padding:14px">
+      <b style="font-size:14px">🕒 最近环境事件</b>
+      <div id="env-events" style="font-size:12px;line-height:1.8;margin:8px 0;color:var(--sub,#64748b)"></div>
+    </div>
+  </section>
 <div class="mask" id="dr-mask"></div>
 <aside class="drawer" id="drawer" aria-label="任务回放">
   <div class="dr-hd"><div style="min-width:0"><div id="dr-title" style="font-weight:600;font-size:15px">任务回放</div><div id="dr-sub" class="sub"></div></div><button class="btn sm" id="dr-close">关闭</button></div>
@@ -757,11 +786,59 @@ async function jpost(u,b){{const r=await fetch(u,{{method:'POST',headers:{{'Cont
 function switchTab(t){{
   S.tab=t;
   document.querySelectorAll('.nav-tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
-  ['feed','issues','members','sops','skills','sentinel','components'].forEach(k=>{{$('#pane-'+k).hidden=(k!==t);}});
+  ['feed','issues','members','sops','skills','sentinel','components','envs'].forEach(k=>{{$('#pane-'+k).hidden=(k!==t);}});
+  if(t==='envs')loadEnvs().catch(e=>toast('加载环境矩阵失败：'+e.message));
+  if(t==='envs'){{clearTimeout(window._envT);window._envT=setInterval(()=>{{if(S.tab==='envs')loadEnvs().catch(()=>{{}});}},10000);}}
   if(t==='skills')loadSkills().catch(e=>toast('加载技能失败：'+e.message));
   if(t==='components')loadComponents().catch(e=>toast('加载组件飞轮失败：'+e.message));
 }}
 
+
+async function loadEnvs(){{
+  const d = await jget('/api/ext/envs');
+  const envs = (d && d.envs) || [];
+  $('#cnt-envs').textContent = envs.length;
+  $('#env-kpi-total').textContent = envs.length;
+  $('#env-kpi-online').textContent = envs.filter(e=>['online','idle','running'].includes(e.status)).length;
+  $('#env-kpi-human').textContent = envs.filter(e=>e.status==='human').length;
+  $('#env-kpi-cooldown').textContent = envs.filter(e=>e.status==='cooldown').length;
+  $('#env-kpi-background').textContent = envs.filter(e=>e.mode==='background').length;
+  const tb = $('#env-body');
+  if(!envs.length){{ tb.innerHTML = '<tr><td colspan="9" style="padding:10px">暂无已注册环境</td></tr>'; }}
+  else tb.innerHTML = envs.map(e=>{{
+    const tags = Object.entries(e.tags||{{}}).map(([k,v])=>k+'='+v).join(' ') || '<span style="color:#94a3b8">—</span>';
+    const caps = e.caps||{{}};
+    const ago = e.last_seen ? Math.max(0, Math.round((Date.now()/1000 - e.last_seen))) : '—';
+    return '<tr data-env="'+esc(e.env_id)+'"><td style="padding:6px"><input type="checkbox" class="env-sel" value="'+esc(e.env_id)+'"></td>'+
+      '<td style="padding:6px;font-family:ui-monospace,monospace">'+esc(e.env_id)+'<div class="sub">'+esc(e.client_id)+'</div></td>'+
+      '<td style="padding:6px">'+esc(e.label||'')+'<div class="sub">'+tags+'</div></td>'+
+      '<td style="padding:6px"><span class="tag st-'+esc(e.status)+'">'+esc(e.status)+'</span>'+(e.cooldown_until&&e.status==='cooldown'?'<div class="sub">至 '+new Date(e.cooldown_until*1000).toLocaleTimeString()+'</div>':'')+'</td>'+
+      '<td style="padding:6px">'+esc(e.mode)+'</td>'+
+      '<td style="padding:6px">'+(e.generation||0)+'</td>'+
+      '<td style="padding:6px">'+esc(caps.extension_version||'—')+'<div class="sub">p'+(caps.protocol_version||1)+'</div></td>'+
+      '<td style="padding:6px" title="'+new Date((e.last_seen||0)*1000).toLocaleString()+'">'+(typeof ago==='number'?(ago<60?ago+'s 前':Math.round(ago/60)+'m 前'):ago)+'</td>'+
+      '<td style="padding:6px">'+(e.op_count||0)+'</td></tr>';
+  }}).join('');
+  const ev = await jget('/api/ext/envs/events').catch(()=>({{events:[]}}));
+  const el = $('#env-events');
+  const evs = (ev && ev.events) || [];
+  el.innerHTML = evs.length ? evs.slice(0,40).map(x=>new Date(x.ts*1000).toLocaleTimeString()+' · '+esc(x.env_id)+' · <b>'+esc(x.kind)+'</b> '+esc(JSON.stringify(x.detail||{{}}).slice(0,120))).join('<br>') : '暂无事件';
+}}
+function envSelAll(on){{ document.querySelectorAll('.env-sel').forEach(c=>c.checked=on); }}
+async function envActSelected(){{
+  const ids = Array.from(document.querySelectorAll('.env-sel:checked')).map(c=>c.value);
+  if(!ids.length){{ toast('先勾选至少一个环境'); return; }}
+  const action = $('#env-act-sel').value;
+  const body = {{action}};
+  if(action==='cooldown') body.seconds = 600;
+  let n=0, lastErr='';
+  for(const id of ids){{
+    const r = await jpost('/api/ext/envs/'+encodeURIComponent(id)+'/action', body);
+    if(r && r.ok) n++; else lastErr = (r && r.error) || 'HTTP error';
+  }}
+  toast('已对 '+n+'/'+ids.length+' 个环境执行 '+action+(lastErr?'（'+lastErr+'）':''));
+  loadEnvs().catch(()=>{{}});
+}}
 function renderKpis(){{
   const k=(S.act&&S.act.kpis)||{{}},r=S.summary||{{}};
   const outdatedN=(r.users||[]).filter(u=>u.outdated).length;
