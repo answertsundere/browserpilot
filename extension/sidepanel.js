@@ -11,6 +11,7 @@
   const msgs = $("#msgs"), input = $("#in"), sendBtn = $("#btn-send"), statusEl = $("#status"), dot = $("#dot"), modelEl = $("#model"), ctxV = $("#ctx-v");
   const modeTrigger = $("#mode-trigger"), modeMenu = $("#mode-menu"), modeIco = $("#mode-ico"), modeLabel = $("#mode-label");
   const themeBtn = $("#btn-theme"), themePop = $("#theme-pop");
+  const modelBtn = $("#model-pill"), modelPop = $("#model-pop");
   const regionChip = $("#region-chip"), regionThumb = $("#region-thumb"), regionLabel = $("#region-label"), regionClear = $("#region-clear");
   const lightbox = $("#lightbox"), lbImg = $("#lb-img");
 
@@ -352,6 +353,7 @@
   function closePopovers() {
     if (modeMenu && !modeMenu.hidden) { modeMenu.hidden = true; modeTrigger.setAttribute("aria-expanded", "false"); }
     if (themePop && !themePop.hidden) { themePop.hidden = true; themeBtn.setAttribute("aria-expanded", "false"); }
+    if (modelPop && !modelPop.hidden) { modelPop.hidden = true; if (modelBtn) modelBtn.setAttribute("aria-expanded", "false"); }
     if (safetyMenu && !safetyMenu.hidden) { safetyMenu.hidden = true; safetyTrigger.setAttribute("aria-expanded", "false"); }
   }
   function parseReadonlyDomains(raw) {
@@ -1296,6 +1298,7 @@
           sh.bub.style.display = ""; sh.bub.innerHTML = md(data.content); sh.foot.style.display = "";
           const count = Array.isArray(data.steps) ? data.steps.length : (data.steps || 0);
           const parts = ["完成", `${count} 步`, `${((Date.now() - sh.t0) / 1000).toFixed(1)}s`];
+          if (data.model) { parts.push(String(data.model)); try { modelEl.textContent = String(data.model); } catch (_) {} }
           if (telTotal.model || telTotal.obs || telTotal.act || telTotal.wait) parts.push(`模型 ${(telTotal.model / 1000).toFixed(1)}s / 定位 ${(telTotal.obs / 1000).toFixed(1)}s / 动作 ${(telTotal.act / 1000).toFixed(1)}s / 等待 ${(telTotal.wait / 1000).toFixed(1)}s`);
           sh.foot.textContent = parts.join(" · ");
           sh.foot.title = "模型=各步模型返回耗时累计；定位=页面查找/读快照；动作=点击/输入/滚动；等待=页面稳定与显式等待";
@@ -1492,7 +1495,222 @@
     } catch (e) { dot.className = "dot err"; dot.title = "看板未连接：" + (e.message || e); modelEl.textContent = "未连接"; }
     try { lastCtx = await pageContext(); ctxV.textContent = (lastCtx.title || lastCtx.url || "—") + (lastCtx.item_id ? " · ID " + lastCtx.item_id : ""); ctxV.title = lastCtx.url || ""; } catch (_) {}
   }
-  $("#model-pill").addEventListener("click", () => refreshStatus());
+  let mpLoadGroupsHook = null;
+  $("#model-pill").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!modelPop) return;
+    const open = modelPop.hidden;
+    closePopovers();
+    modelPop.hidden = !open;
+    if (modelBtn) modelBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open && mpLoadGroupsHook) mpLoadGroupsHook(false);
+  });
+  function initModelSwitch() {
+    if (!modelPop || !modelBtn) return;
+    modelPop.addEventListener("click", (e) => e.stopPropagation());
+    const mpGroups = $("#mp-groups"), mpSub = $("#mp-current-sub"), mpMsg = $("#mp-msg"), mpThink = $("#mp-think-toggle");
+    let mpData = null, mpSwitching = false;
+    mpLoadGroupsHook = loadModelGroups;
+    async function mpFetch(path, method, bodyObj, timeoutMs) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs || 35000);
+      try {
+        const res = await fetch(api(path), { method: method || "GET", headers: hdr(), body: bodyObj ? JSON.stringify(bodyObj) : undefined, signal: ctrl.signal });
+        let j = null;
+        try { j = await res.json(); } catch (_) { j = { ok: false, error: "HTTP " + res.status }; }
+        if (!res.ok && !j.error) j.error = "HTTP " + res.status;
+        return j || { ok: false, error: "空响应" };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    function mpSetMsg(text, kind) {
+      if (!text) { mpMsg.hidden = true; mpMsg.textContent = ""; return; }
+      mpMsg.textContent = text;
+      mpMsg.className = "mp-msg" + (kind ? " " + kind : "");
+      mpMsg.hidden = false;
+    }
+    function fillCustomForm(url, proto) {
+      $("#mp-custom").open = true;
+      $("#mp-custom").scrollIntoView({ block: "nearest" });
+      if (url) $("#mp-url").value = url;
+      if (proto) $("#mp-protocol").value = proto;
+    }
+    function renderModelGroups(d) {
+      mpData = d;
+      if (mpThink) mpThink.checked = !!(d.current && d.current.think);
+      const curM = (d.current && d.current.model) || "";
+      if (mpSub) mpSub.textContent = "当前：" + curM + " @ " + ((d.current && d.current.ai_url) || "");
+      const groups = Array.isArray(d.groups) ? d.groups : [];
+      if (!groups.length) { mpGroups.innerHTML = '<div class="mp-empty">后端未返回模型分组，可在下方自定义接口添加</div>'; return; }
+      mpGroups.innerHTML = "";
+      groups.forEach((g) => {
+        const box = el('<div class="mp-group"></div>');
+        const h = el('<div class="mp-g-head"></div>');
+        const nm = el('<div class="mp-g-name"><span class="mp-g-dot ' + (g.reachable ? "on" : "off") + '"></span><span></span></div>');
+        nm.querySelector("span:last-child").textContent = g.label || "模型服务";
+        nm.title = (g.ai_url || "") + (g.reachable ? (" · " + (g.ms || 0) + "ms") : (" · " + (g.error || "不可达")));
+        if (g.is_current) nm.appendChild(el('<span class="mp-cur-tag">当前</span>'));
+        h.appendChild(nm);
+        box.appendChild(h);
+        const u = el('<div class="mp-g-url"></div>');
+        u.textContent = (g.ai_url || "") + (g.reachable ? "" : "（离线）");
+        u.title = g.ai_url || "";
+        box.appendChild(u);
+        if (g.models && g.models.length) {
+          const items = el('<div class="mp-items"></div>');
+          const thMap = {};
+          (g.model_details || []).forEach((x) => { if (x && x.id) thMap[x.id] = x.thinking; });
+          g.models.forEach((mid) => {
+            const isCur = !!(g.is_current && mid === curM);
+            const b = el('<button type="button" class="mp-item' + (isCur ? " active" : "") + '"></button>');
+            b.title = "切换到模型 " + mid + "\n服务：" + (g.ai_url || "");
+            const sp = document.createElement("span");
+            sp.textContent = mid;
+            b.appendChild(sp);
+            if (thMap[mid] === true) {
+              const tb = el('<span class="mp-th-badge">思考</span>');
+              b.appendChild(tb);
+            }
+            b.addEventListener("click", () => switchModel({
+              model: mid,
+              ai_url: g.ai_url,
+              ai_protocol: g.ai_protocol,
+              preset_id: (g.is_current && g.matched_preset_id) ? null : (g.preset_id || null),
+              is_current: !!g.is_current,
+              thinking: thMap[mid]
+            }));
+            items.appendChild(b);
+          });
+          box.appendChild(items);
+          if (g.unverified_models) {
+            const un = el('<div class="mp-g-url" style="margin:4px 0 0;color:var(--text-tertiary)">提示：接口未在线，显示为预设候选模型名</div>');
+            box.appendChild(un);
+          }
+        } else {
+          const errRow = el('<div style="display:flex;align-items:center;justify-content:space-between;gap:6px"></div>');
+          const em = el('<div class="mp-g-err" style="flex:1"></div>');
+          em.textContent = g.error ? ("连接失败：" + g.error) : "未获取到模型";
+          errRow.appendChild(em);
+          const cfgB = el('<button type="button" class="mp-link">手动填</button>');
+          cfgB.addEventListener("click", () => fillCustomForm(g.ai_url, g.ai_protocol));
+          errRow.appendChild(cfgB);
+          box.appendChild(errRow);
+        }
+        mpGroups.appendChild(box);
+      });
+      const tpls = Array.isArray(d.templates) ? d.templates : [];
+      tpls.forEach((t) => {
+        const line = el('<div style="display:flex;align-items:center;justify-content:space-between;font-size:10.5px;color:var(--text-secondary);padding:1px 2px"></div>');
+        const s = document.createElement("span");
+        s.textContent = t.label || "自定义接口";
+        line.appendChild(s);
+        const lb = el('<button type="button" class="mp-link">填入</button>');
+        lb.addEventListener("click", () => fillCustomForm(t.ai_url, t.ai_protocol));
+        line.appendChild(lb);
+        mpGroups.appendChild(line);
+      });
+    }
+    async function loadModelGroups(force) {
+      mpSetMsg("", "");
+      if (!mpData || force) mpGroups.innerHTML = '<div class="mp-empty">正在拉取各模型服务的可用模型列表…</div>';
+      try {
+        const d = await mpFetch("/api/ext/models" + (force ? "?refresh=1" : ""), "GET", null, 30000);
+        if (!d || !d.ok) throw new Error((d && d.error) || "获取失败");
+        renderModelGroups(d);
+      } catch (err) {
+        mpGroups.innerHTML = '<div class="mp-empty">未能连接看板后端，请检查看板地址与网络</div>';
+        mpSetMsg("拉取模型列表失败：" + (err && err.message || err), "err");
+      }
+    }
+    async function switchModel(opts) {
+      if (mpSwitching) return;
+      mpSwitching = true;
+      modelPop.classList.add("mp-busy");
+      mpSetMsg("正在切换到模型 " + opts.model + " …", "");
+      try {
+        const body = { model: opts.model, persist: true, persist_key: true, reset_routes: !!($("#mp-reset-routes") || {}).checked };
+        if (opts.preset_id) body.preset_id = opts.preset_id;
+        if (opts.key) body.ai_api_key = opts.key;
+        else { body.ai_url = opts.ai_url; body.ai_protocol = opts.ai_protocol; }
+        if (opts.thinking === false) body.think = false;
+        else if (mpThink) body.think = !!mpThink.checked;
+        const r = await mpFetch("/api/ext/config", "POST", body, 35000);
+        if (!r || !r.ok) throw new Error((r && r.error) || "切换失败");
+        modelEl.textContent = r.model || opts.model;
+        modelEl.title = "当前模型 " + (r.model || opts.model) + " · " + (r.ai_url || "");
+        try { await refreshStatus(); } catch (_) {}
+        mpSetMsg("已切换到 " + (r.model || opts.model), "ok");
+        setTimeout(() => {
+          modelPop.hidden = true;
+          if (modelBtn) modelBtn.setAttribute("aria-expanded", "false");
+        }, 420);
+        try { agentState("idle", "模型已切换为 " + (r.model || opts.model)); } catch (_) {}
+      } catch (err) {
+        mpSetMsg("切换失败：" + (err && err.message || err) + "（可改选其他模型或在下方填新接口）", "err");
+      } finally {
+        mpSwitching = false;
+        modelPop.classList.remove("mp-busy");
+      }
+    }
+    $("#mp-refresh").addEventListener("click", (e) => { e.stopPropagation(); loadModelGroups(true); });
+    $("#mp-open-options").addEventListener("click", (e) => {
+      e.stopPropagation();
+      try { chrome.tabs.create({ url: chrome.runtime.getURL("options.html#ai-card") }); }
+      catch (_) { try { chrome.runtime.openOptionsPage(); } catch (__) {} }
+    });
+    if (mpThink) mpThink.addEventListener("change", async () => {
+      try {
+        const r = await mpFetch("/api/ext/config", "POST", { think: !!mpThink.checked, persist: true }, 15000);
+        if (r && r.ok) mpSetMsg("深度思考已" + (mpThink.checked ? "开启" : "关闭"), "ok");
+      } catch (_) {}
+    });
+    $("#mp-fetch-models").addEventListener("click", async () => {
+      const u = $("#mp-url").value.trim(), pr = $("#mp-protocol").value, k = $("#mp-key").value.trim();
+      if (!u) { mpSetMsg("请先填写 AI 服务地址", "err"); return; }
+      const btn = $("#mp-fetch-models");
+      btn.disabled = true;
+      mpSetMsg("正在从 " + u + " 拉取模型列表…", "");
+      try {
+        const body = { action: "probe_models", ai_url: u, ai_protocol: pr };
+        if (k) body.ai_api_key = k;
+        const r = await mpFetch("/api/ext/config", "POST", body, 30000);
+        const ms = (r && (r.models || (r.probe && r.probe.models))) || [];
+        if (r && r.probe && r.probe.ok) {
+          $("#mp-dl").innerHTML = ms.map((m) => '<option value="' + String(m).replace(/"/g, "&quot;") + '"></option>').join("");
+          if (!$("#mp-model").value.trim() && ms.length) $("#mp-model").value = ms[0];
+          mpSetMsg("连接成功（" + (r.probe.ms || 0) + "ms），可用模型 " + ms.length + " 个" + (ms.length ? "；已填入 " + $("#mp-model").value : ""), "ok");
+        } else {
+          mpSetMsg("连接失败：" + ((r && r.error) || (r && r.probe && r.probe.error) || "请检查地址与 Key"), "err");
+        }
+      } catch (err) {
+        mpSetMsg("拉取异常：" + (err && err.message || err), "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $("#mp-custom-apply").addEventListener("click", async () => {
+      const u = $("#mp-url").value.trim(), pr = $("#mp-protocol").value, m = $("#mp-model").value.trim(), k = $("#mp-key").value.trim();
+      if (!u || !m) { mpSetMsg("请填写 AI 服务地址和模型名", "err"); return; }
+      const btn = $("#mp-custom-apply");
+      btn.disabled = true;
+      mpSetMsg("正在验证模型 " + m + " 能否真实对话（首次加载大模型可能需十几秒）…", "");
+      try {
+        const body = { action: "probe_models", ai_url: u, ai_protocol: pr, ping_model: m };
+        if (k) body.ai_api_key = k;
+        const r = await mpFetch("/api/ext/config", "POST", body, 55000);
+        if (!r || !r.ok) {
+          throw new Error((r && r.error) || "模型对话验证失败");
+        }
+        await switchModel({ model: m, ai_url: u, ai_protocol: pr, preset_id: null, key: k, thinking: (mpThink ? mpThink.checked : undefined) });
+      } catch (err) {
+        mpSetMsg("验证未通过，未修改当前配置：" + (err && err.message || err), "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+  initModelSwitch();
   async function refreshCfg() { await loadCfg(); await refreshStatus(); }
 
   // ------------------------------------------------------------------ 轨迹抽屉
@@ -1637,7 +1855,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     if (!lightbox.hidden) { closeLightbox(); return; }
-    if (!modeMenu.hidden || !themePop.hidden) { closePopovers(); return; }
+    if (!modeMenu.hidden || !themePop.hidden || (modelPop && !modelPop.hidden)) { closePopovers(); return; }
     if (acctPanel && acctPanel.classList.contains("on")) { acctPanel.classList.remove("on"); return; }
     if (tracePanel && tracePanel.classList.contains("on")) { tracePanel.classList.remove("on"); return; }
     if (histPanel && histPanel.classList.contains("on")) { histPanel.classList.remove("on"); return; }

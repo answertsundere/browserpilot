@@ -267,32 +267,51 @@
 
 
     <section class="card" id="ai-card">
-      <h2>AI 模型与技能路由<span class="hint">保存到本地后端后立即生效，无需重启</span></h2>
+      <h2>AI 模型与切换<span class="hint">保存后立即生效，无需重启；侧栏顶部模型胶囊也可一键切换</span></h2>
+      <div class="row" style="gap:10px;align-items:center;margin-bottom:4px">
+        <label for="ai-preset" style="margin:0;min-width:88px">快速预设</label>
+        <select id="ai-preset" style="flex:1;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-strong);background:var(--bg-canvas);color:var(--text-primary)">
+          <option value="">选择预设自动填入（也可手动填写下方地址）</option>
+        </select>
+      </div>
+      <div id="ai-groups-preview" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px;font-size:11.5px;color:var(--text-secondary)"></div>
       <div class="row" style="gap:10px;align-items:center">
-        <label style="margin:0;min-width:88px">接口协议</label>
+        <label for="ai-protocol" style="margin:0;min-width:88px">接口协议</label>
         <select id="ai-protocol" style="flex:1;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-strong);background:var(--bg-canvas);color:var(--text-primary)">
-          <option value="openai">OpenAI 兼容接口（api.openai.com / DeepSeek / vLLM / Ollama /v1 等）</option>
+          <option value="openai">OpenAI 兼容接口（/v1/chat/completions）</option>
           <option value="ollama">Ollama 原生协议（/api/chat）</option>
         </select>
       </div>
       <label for="ai-url">AI 服务地址（支持带或不带 /v1，会自动规范化）</label>
       <input type="text" id="ai-url" placeholder="https://api.openai.com 或 http://127.0.0.1:11434">
-      <label for="ai-key">API Key（仅存后端，绝不下发到网页或日志）</label>
-      <input type="password" id="ai-key" autocomplete="off" placeholder="sk-...（本地 Ollama 可留空）">
-      <label for="ai-model">默认主模型（处理常规对话与工具规划）</label>
-      <input type="text" id="ai-model" list="ai-models-dl" placeholder="gpt-4o / qwen2.5:14b / deepseek-chat">
+      <label for="ai-key">API Key（仅存后端，绝不下发到网页或日志；本地服务可留空）</label>
+      <input type="password" id="ai-key" autocomplete="off" placeholder="sk-...（本地服务可留空）">
+      <label for="ai-model">默认主模型（下拉选择或手动输入模型名）</label>
+      <div class="row" style="gap:8px">
+        <input type="text" id="ai-model" list="ai-models-dl" placeholder="模型 ID，如 gpt-4o / qwen2.5:14b / deepseek-chat" style="flex:1">
+        <select id="ai-model-select" style="max-width:230px;padding:8px;border-radius:var(--radius-sm);border:1px solid var(--border-strong);background:var(--bg-canvas);color:var(--text-primary)">
+          <option value="">下拉选模型</option>
+        </select>
+      </div>
       <datalist id="ai-models-dl"></datalist>
       <div class="row" style="gap:12px;flex-wrap:wrap">
-        <div style="flex:1;min-width:180px"><label for="ai-model-fast" style="margin-top:4px">高速模型（可选，收尾与轻量任务）</label><input type="text" id="ai-model-fast" placeholder="留空则沿用主模型"></div>
-        <div style="flex:1;min-width:180px"><label for="ai-model-heal" style="margin-top:4px">自愈模型（可选，DOM 改版重定位）</label><input type="text" id="ai-model-heal" placeholder="留空则自动选高速/主模型"></div>
+        <div style="flex:1;min-width:180px"><label for="ai-model-fast" style="margin-top:4px">高速模型（可选，轻量/收尾任务）</label><input type="text" id="ai-model-fast" placeholder="留空则所有轮次都用主模型"></div>
+        <div style="flex:1;min-width:180px"><label for="ai-model-heal" style="margin-top:4px">自愈模型（可选，DOM 重定位）</label><input type="text" id="ai-model-heal" placeholder="留空则自动沿用主模型"></div>
       </div>
       <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--text-secondary)">
+        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-think" checked> 开启深度思考（模型不支持 thinking 时服务端自动降级关闭，不会 400）</label>
+        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-vision" checked> 启用视觉多模态（截图工具结果以图片形式发给支持视觉的模型）</label>
         <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-skills-enabled" checked> 启用 Trace-to-Skill（匹配到技能时 0 Token 确定性回放）</label>
-        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-skill-heal" checked> 启用单步自愈（DOM 改版时仅修复失败的那一步并热更新技能库）</label>
-        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-auto-login" checked> 登录页优先自动使用本机账号库登录（browser_login）</label>
-        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-persist-key"> 把 API Key 也写入本地配置文件（不勾选时 Key 仅保存在后端内存，重启后需重填）</label>
+        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-skill-heal" checked> 启用单步自愈（DOM 改版时仅修复失败的那一步）</label>
+        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-auto-login" checked> 登录页优先自动使用本机账号库登录</label>
+        <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="ai-persist-key" checked> 将 API Key 写入本机后端配置文件（重启后不失效；仅存服务端本机文件）</label>
       </div>
-      <div class="row" style="margin-top:10px"><button id="ai-save">保存 AI 配置</button><button class="ghost" id="ai-probe">测试 / 拉取模型列表</button><span id="ai-msg" class="msg"></span></div>
+      <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
+        <button id="ai-save">保存 AI 配置</button>
+        <button class="ghost" id="ai-probe">测试连接 / 拉取模型</button>
+        <button class="ghost" id="ai-ping">真实对话验证模型</button>
+      </div>
+      <div id="ai-msg" class="msg" style="margin-top:8px"></div>
     </section>
 
     <section class="card" id="safety-card">

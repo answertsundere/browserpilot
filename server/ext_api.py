@@ -31,8 +31,8 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.37.4"
-CFG_FILE = os.path.join(HERE, "browserpilot_config.json")
+VERSION = "0.37.5"
+CFG_FILE = os.environ.get("BP_CONFIG_FILE") or os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",
     "ai_url": "http://127.0.0.1:11434",
@@ -2132,7 +2132,7 @@ def _openai_chat(messages, tools=True):
     req = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers=headers)
     t = time.time()
     if not stream:
-        with _urlopen_openai(req, timeout=600) as resp:
+        with _openai_open_with_fallback(url, body, headers) as resp:
             j = json.loads(resp.read().decode("utf-8", "replace"))
         ch = (j.get("choices") or [{}])[0]
         raw_m = ch.get("message") or {}
@@ -2157,7 +2157,7 @@ def _openai_chat(messages, tools=True):
             tbuf_len = 0
             last_t_emit = time.time()
 
-    with _urlopen_openai(req, timeout=600) as resp:
+    with _openai_open_with_fallback(url, body, headers) as resp:
         for raw in resp:
             line = raw.decode("utf-8", "replace").strip()
             if not line or not line.startswith("data:"):
@@ -2206,6 +2206,119 @@ def _openai_chat(messages, tools=True):
     return {"message": msg, "_ms": int((time.time() - t) * 1000), "_model": model, "streamed": True}
 
 
+_OLLAMA_CAPS = {"items": {}}
+
+
+def _norm_ollama_base(url):
+    b = str(url or "").strip().rstrip("/")
+    if b.endswith("/api/chat"):
+        b = b[:-9]
+    if b.endswith("/v1"):
+        b = b[:-3]
+    return b.rstrip("/")
+
+
+def _ollama_caps_put(base, model, thinking):
+    if model and isinstance(thinking, bool):
+        with _OLLAMA_CAPS_LOCK:
+            _OLLAMA_CAPS["items"][(base, model)] = (thinking, time.time())
+
+
+_ollama_caps_lock_init = True
+if "_OLLAMA_CAPS_LOCK" not in globals():
+    _OLLAMA_CAPS_LOCK = threading.Lock()
+
+
+def _ollama_thinking_supported(base, model):
+    base = _norm_ollama_base(base)
+    model = str(model or "").strip()
+    if not model or not base:
+        return None
+    key = (base, model)
+    with _OLLAMA_CAPS_LOCK:
+        hit = _OLLAMA_CAPS["items"].get(key)
+        if hit and (time.time() - hit[1]) < 600:
+            return hit[0]
+    try:
+        req = urllib.request.Request(base + "/api/show", data=json.dumps({"model": model}).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=2.5) as r:
+            j = json.loads(r.read().decode("utf-8", "replace"))
+        caps = j.get("capabilities") or []
+        th = ("thinking" in caps) if caps else None
+        if th is not None:
+            _ollama_caps_put(base, model, th)
+        return th
+    except Exception:
+        return None
+
+
+def _http_err_text(e):
+    try:
+        raw = e.read().decode("utf-8", "replace")
+    except Exception:
+        raw = str(e)
+    try:
+        j = json.loads(raw)
+        if isinstance(j, dict) and j.get("error"):
+            err = j["error"]
+            return str(err.get("message") or err) if isinstance(err, dict) else str(err)
+    except Exception:
+        pass
+    return raw
+
+
+def _ollama_open_resp(body, timeout=600):
+    base = _norm_ollama_base(CFG.get("ai_url"))
+    b = dict(body)
+    if b.get("think"):
+        sup = _ollama_thinking_supported(base, b.get("model"))
+        if sup is False:
+            b["think"] = False
+    hdrs = {"Content-Type": "application/json"}
+    ak = str(CFG.get("ai_api_key") or "").strip()
+    if ak and ak != "ollama":
+        hdrs["Authorization"] = "Bearer " + ak
+
+    def _mk_req(payload):
+        return urllib.request.Request(base + "/api/chat", data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers=hdrs)
+
+    try:
+        return urllib.request.urlopen(_mk_req(b), timeout=timeout)
+    except urllib.error.HTTPError as e:
+        err_txt = _http_err_text(e)
+        low = err_txt.lower()
+        if ("does not support thinking" in low or "thinking is not supported" in low or "unsupported value for think" in low) and b.get("think") is not False:
+            _ollama_caps_put(base, b.get("model"), False)
+            b["think"] = False
+            try:
+                return urllib.request.urlopen(_mk_req(b), timeout=timeout)
+            except urllib.error.HTTPError as e2:
+                raise RuntimeError("Ollama 接口 HTTP %s：%s（模型=%s）" % (e2.code, _http_err_text(e2)[:240], b.get("model")))
+        raise RuntimeError("Ollama 接口 HTTP %s：%s（模型=%s）" % (e.code, err_txt[:240], b.get("model")))
+
+
+def _openai_open_with_fallback(url, body, headers, timeout=600):
+    def _mk_req(payload):
+        return urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers=headers)
+
+    try:
+        return _urlopen_openai(_mk_req(body), timeout=timeout)
+    except Exception as e:
+        msg = str(e or "")
+        b2 = dict(body)
+        changed = False
+        if "chat_template_kwargs" in b2 and ("chat_template_kwargs" in msg or "enable_thinking" in msg or "HTTP 400" in msg):
+            b2.pop("chat_template_kwargs", None)
+            changed = True
+        if "think" in b2 and ("think" in msg.lower() and ("400" in msg or "unsupported" in msg.lower() or "invalid" in msg.lower())):
+            b2.pop("think", None)
+            changed = True
+        if not changed:
+            raise
+        return _urlopen_openai(_mk_req(b2), timeout=timeout)
+
+
 def _ollama_chat(messages, tools=True):
     if _use_openai():
         return _openai_chat(messages, tools=tools)
@@ -2219,11 +2332,9 @@ def _ollama_chat(messages, tools=True):
     body["keep_alive"] = "30m"   # 常驻显存，避免每次首字等 17s 加载
     if CFG.get("num_ctx"):
         body["options"]["num_ctx"] = int(CFG["num_ctx"])
-    req = urllib.request.Request(CFG["ai_url"] + "/api/chat", data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                                 headers={"Content-Type": "application/json"})
     t = time.time()
     if not stream:
-        with urllib.request.urlopen(req, timeout=600) as resp:
+        with _ollama_open_resp(body) as resp:
             j = json.loads(resp.read().decode("utf-8", "replace"))
         j["_ms"] = int((time.time() - t) * 1000)
         j["_model"] = model
@@ -2244,7 +2355,7 @@ def _ollama_chat(messages, tools=True):
             tbuf_len = 0
             last_t_emit = time.time()
 
-    with urllib.request.urlopen(req, timeout=600) as resp:
+    with _ollama_open_resp(body) as resp:
         for raw in resp:
             line = raw.decode("utf-8", "replace").strip()
             if not line:
@@ -2847,7 +2958,7 @@ def run_chat(client_id, user_text, context, conversation_id, emit, reset=False, 
         m = r.get("message") or {}
         content = (m.get("content") or "").strip()
         calls = m.get("tool_calls") or []
-        emit("think", {"ms": r.get("_ms"), "text": (m.get("thinking") or "")[:2400], "done": True})
+        emit("think", {"ms": r.get("_ms"), "text": (m.get("thinking") or "")[:2400], "done": True, "model": r.get("_model") or CFG["model"]})
         if _STOP_TS.get(cid_key, 0) >= started:
             answer = "已按运营要求停止本轮。"
             break
@@ -2858,7 +2969,7 @@ def run_chat(client_id, user_text, context, conversation_id, emit, reset=False, 
                     r2 = _ollama_chat(msgs + [{"role": "user", "content": "请直接用中文给出结论。"}], tools=False)
                     content = (((r2.get("message") or {}).get("content") or "").strip())
                     if content:
-                        emit("think", {"ms": r2.get("_ms"), "text": ""})
+                        emit("think", {"ms": r2.get("_ms"), "text": "", "model": r2.get("_model") or CFG["model"]})
                 except Exception:
                     content = ""
             if not content:
@@ -3569,38 +3680,291 @@ def _send_binary(handler, body, ctype, download_name=None):
 _AI_PROBE = {"ts": 0.0, "data": None, "busy": False}
 
 
-def _ai_probe_once():
+_MODELS_LIST_CACHE = {"ts": 0.0, "data": None}
+_MODELS_LIST_LOCK = threading.Lock()
+_EMBED_TOKENS = ("bge-", "bge_", "embed", "embedding", "gte-", "e5-", "text-embedding", "nomic-embed", "mxbai", "minilm", "paraphrase")
+
+
+def _is_embed_model(mid):
+    s = str(mid or "").lower()
+    return any(tok in s for tok in _EMBED_TOKENS)
+
+
+def _probe_models_at(ai_url, ai_protocol, api_key="", timeout=4.0):
     t0 = time.time()
+    proto = "ollama" if str(ai_protocol or "").lower() == "ollama" else "openai"
+    base = (str(ai_url or "").strip().rstrip("/"))
+    if proto == "ollama":
+        base = _norm_ollama_base(base)
+    if not base:
+        return {"ok": False, "error": "AI 地址为空", "ai_url": base, "protocol": proto, "models": [], "model_details": [], "ms": 0}
+    hdrs = {}
+    ak = str(api_key or "").strip()
+    if ak and ak != "********":
+        hdrs["Authorization"] = "Bearer " + ak
     try:
-        base = str(CFG["ai_url"]).rstrip("/")
-        headers = {}
-        api_key = str(CFG.get("ai_api_key") or "").strip()
-        if api_key:
-            headers["Authorization"] = "Bearer " + api_key
-        if _use_openai():
-            health = {}
+        if proto == "ollama":
+            req = urllib.request.Request(base + "/api/tags", headers=hdrs)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                j = json.loads(r.read().decode("utf-8", "replace"))
+            models, details = [], []
+            for m in (j.get("models") or []):
+                name = str(m.get("name") or m.get("model") or "").strip()
+                if not name or _is_embed_model(name):
+                    continue
+                caps = m.get("capabilities") or []
+                if caps and "completion" not in caps:
+                    continue
+                th = ("thinking" in caps) if caps else None
+                models.append(name)
+                details.append({"id": name, "thinking": th})
+                if th is not None:
+                    _ollama_caps_put(base, name, th)
+            return {"ok": True, "models": models[:80], "model_details": details[:80], "ai_url": base, "protocol": proto, "ms": int((time.time() - t0) * 1000)}
+        req = urllib.request.Request(_openai_models_url(base), headers=hdrs)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            mj = json.loads(r.read().decode("utf-8", "replace"))
+        models, details = [], []
+        for m in (mj.get("data") or []):
+            mid = str((m or {}).get("id") or "").strip()
+            if not mid or _is_embed_model(mid):
+                continue
+            models.append(mid)
+            details.append({"id": mid, "thinking": None})
+        health = {}
+        if not models:
             try:
-                with urllib.request.urlopen(urllib.request.Request(base + "/health", headers=headers), timeout=5) as r:
-                    health = json.loads(r.read().decode("utf-8", "replace"))
+                with urllib.request.urlopen(urllib.request.Request(base.rstrip("/") + "/health", headers=hdrs), timeout=min(timeout, 3)) as hr:
+                    health = json.loads(hr.read().decode("utf-8", "replace"))
+                if health.get("model") and not _is_embed_model(health["model"]):
+                    models.append(str(health["model"]))
+                    details.append({"id": str(health["model"]), "thinking": None})
             except Exception:
-                health = {}
-            models = []
-            try:
-                with urllib.request.urlopen(urllib.request.Request(_openai_models_url(base), headers=headers), timeout=5) as r:
-                    mj = json.loads(r.read().decode("utf-8", "replace"))
-                models = [m.get("id") for m in (mj.get("data") or []) if m.get("id")][:40]
-            except Exception:
-                if health.get("model"):
-                    models = [str(health["model"])]
-            if not models and not health:
-                raise RuntimeError("模型接口不可达或返回空模型列表（请检查 AI 地址与 API Key 是否正确）")
-            return {"ok": True, "models": models, "images": bool(health.get("images")),
-                    "max_context": health.get("max_context"), "protocol": "openai", "ms": int((time.time() - t0) * 1000)}
-        with urllib.request.urlopen(base + "/api/tags", timeout=5) as r:
-            j = json.loads(r.read().decode("utf-8", "replace"))
-        return {"ok": True, "models": [m.get("name") for m in (j.get("models") or [])][:40], "protocol": "ollama", "ms": int((time.time() - t0) * 1000)}
+                pass
+        # Best-effort thinking capability probe via Ollama /api/show for small local model sets
+        if len(models) <= 8:
+            for d in details:
+                th = _ollama_thinking_supported(_norm_ollama_base(base), d["id"])
+                if th is not None:
+                    d["thinking"] = th
+        return {"ok": True, "models": models[:80], "model_details": details[:80], "ai_url": base, "protocol": proto,
+                "max_context": health.get("max_context") if health else None, "ms": int((time.time() - t0) * 1000)}
     except Exception as exc:
-        return {"ok": False, "error": str(exc)[:200], "ms": int((time.time() - t0) * 1000)}
+        return {"ok": False, "error": str(exc)[:200], "ai_url": base, "protocol": proto, "models": [], "model_details": [], "ms": int((time.time() - t0) * 1000)}
+
+
+def _ping_model_at(ai_url, ai_protocol, api_key, model_name, timeout=30.0):
+    t0 = time.time()
+    proto = "ollama" if str(ai_protocol or "").lower() == "ollama" else "openai"
+    model_name = str(model_name or "").strip()
+    if not model_name:
+        return {"ok": False, "error": "模型名不能为空"}
+    try:
+        if proto == "ollama":
+            base = _norm_ollama_base(ai_url)
+            body = {"model": model_name, "messages": [{"role": "user", "content": "请只回复两个字：在线"}], "stream": False, "think": False,
+                    "options": {"num_predict": 24}}
+            req = urllib.request.Request(base + "/api/chat", data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    j = json.loads(r.read().decode("utf-8", "replace"))
+            except urllib.error.HTTPError as e:
+                if "does not support thinking" in _http_err_text(e).lower():
+                    body.pop("think", None)
+                    req = urllib.request.Request(base + "/api/chat", data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(req, timeout=timeout) as r:
+                        j = json.loads(r.read().decode("utf-8", "replace"))
+                else:
+                    raise
+            txt = ((j.get("message") or {}).get("content") or "").strip()
+            return {"ok": bool(txt), "ms": int((time.time() - t0) * 1000), "model": model_name, "sample": txt[:60]}
+        url = _openai_endpoint(str(ai_url or "").strip().rstrip("/"))
+        hdrs = {"Content-Type": "application/json"}
+        ak = str(api_key or "").strip()
+        if ak and ak != "********":
+            hdrs["Authorization"] = "Bearer " + ak
+        body = {"model": model_name, "messages": [{"role": "user", "content": "请只回复两个字：在线"}], "max_tokens": 64, "stream": False,
+                "chat_template_kwargs": {"enable_thinking": False}}
+        resp = _openai_open_with_fallback(url, body, hdrs, timeout=timeout)
+        with resp:
+            j = json.loads(resp.read().decode("utf-8", "replace"))
+        ch = (j.get("choices") or [{}])[0]
+        raw_m = ch.get("message") or {}
+        txt = str(raw_m.get("content") or "").strip()
+        return {"ok": bool(txt), "ms": int((time.time() - t0) * 1000), "model": model_name, "sample": txt[:60]}
+    except Exception as exc:
+        return {"ok": False, "ms": int((time.time() - t0) * 1000), "model": model_name, "error": str(exc)[:240]}
+
+
+def _norm_ep_key(u, proto):
+    b = str(u or "").strip().rstrip("/")
+    if str(proto or "").lower() == "ollama":
+        b = _norm_ollama_base(b)
+    return (b.lower(), "ollama" if str(proto or "").lower() == "ollama" else "openai")
+
+
+def _load_model_presets():
+    files = []
+    if os.environ.get("BP_MODEL_PRESETS"):
+        files.append(os.environ["BP_MODEL_PRESETS"])
+    files.append(os.path.join(HERE, "model_presets.json"))
+    out, seen = [], set()
+    for fp in files:
+        try:
+            if not fp or not os.path.isfile(fp):
+                continue
+            with open(fp, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            items = raw.get("presets") if isinstance(raw, dict) else raw
+            if not isinstance(items, list):
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                pid = str(it.get("id") or "").strip()[:60]
+                label = str(it.get("label") or pid or "").strip()[:80]
+                u = str(it.get("ai_url") or "").strip()[:300]
+                proto = "ollama" if str(it.get("ai_protocol") or "").lower() == "ollama" else "openai"
+                if not pid or not label:
+                    continue
+                if not it.get("template") and not (u.startswith("http://") or u.startswith("https://")):
+                    continue
+                dedup = ("preset", pid)
+                ep_dedup = None if (it.get("template") or not u) else _norm_ep_key(u, proto)
+                if dedup in seen or (ep_dedup and ep_dedup in seen):
+                    continue
+                seen.add(dedup)
+                if ep_dedup:
+                    seen.add(ep_dedup)
+                clean = {"id": pid, "label": label, "ai_url": u, "ai_protocol": proto}
+                if it.get("ai_api_key"):
+                    clean["ai_api_key"] = str(it["ai_api_key"])
+                if it.get("template"):
+                    clean["template"] = True
+                if isinstance(it.get("suggested_models"), list):
+                    clean["suggested_models"] = [str(x) for x in it["suggested_models"] if x][:30]
+                out.append(clean)
+        except Exception:
+            continue
+    if not out:
+        cur = _norm_ep_key(CFG.get("ai_url"), "openai" if _use_openai() else "ollama")
+        local = ("http://127.0.0.1:11434", "ollama")
+        if local != cur:
+            out.append({"id": "local-ollama", "label": "本机 Ollama 服务 (127.0.0.1:11434)", "ai_url": "http://127.0.0.1:11434", "ai_protocol": "ollama"})
+    out.append({"id": "custom-openai", "label": "自定义 OpenAI 兼容接口", "ai_url": "https://api.openai.com", "ai_protocol": "openai", "template": True})
+    return out
+
+
+def _find_model_preset(pid):
+    pid = str(pid or "").strip()
+    for p in _load_model_presets():
+        if p["id"] == pid:
+            return p
+    return None
+
+
+def _build_models_overview(force=False):
+    now = time.time()
+    with _MODELS_LIST_LOCK:
+        if not force and _MODELS_LIST_CACHE["data"] is not None and (now - _MODELS_LIST_CACHE["ts"]) < 45.0:
+            d = dict(_MODELS_LIST_CACHE["data"])
+            d["cache_age_s"] = int(now - _MODELS_LIST_CACHE["ts"])
+            return d
+    from concurrent.futures import ThreadPoolExecutor
+    cur_url = str(CFG.get("ai_url") or "").strip()
+    cur_proto = "openai" if _use_openai() else "ollama"
+    cur_key = str(CFG.get("ai_api_key") or "")
+    cur_ep = _norm_ep_key(cur_url, cur_proto)
+    presets = _load_model_presets()
+    non_tpl = [p for p in presets if not p.get("template")]
+    tpl = [p for p in presets if p.get("template")]
+
+    def _job(kind, payload):
+        if kind == "current":
+            r = _probe_models_at(cur_url, cur_proto, cur_key, timeout=4.5)
+            return ("current", None, r)
+        p = payload
+        ak = str(p.get("ai_api_key") or cur_key)
+        r = _probe_models_at(p["ai_url"], p["ai_protocol"], ak, timeout=4.5)
+        return ("preset", p, r)
+
+    groups = []
+    results_map = {}
+    with ThreadPoolExecutor(max_workers=max(2, min(8, len(non_tpl) + 1))) as ex:
+        futs = [ex.submit(_job, "current", None)] + [ex.submit(_job, "preset", p) for p in non_tpl]
+        for f in futs:
+            kind, p, r = f.result()
+            if kind == "current":
+                cur_r = r
+            else:
+                results_map[p["id"]] = (p, r)
+
+    def _pack_group(preset_obj, r, is_current):
+        models = list(r.get("models") or [])
+        details = list(r.get("model_details") or [])
+        unverified = False
+        if not models and preset_obj and preset_obj.get("suggested_models"):
+            models = [m for m in preset_obj["suggested_models"] if not _is_embed_model(m)]
+            details = [{"id": m, "thinking": None} for m in models]
+            unverified = True
+        g = {
+            "preset_id": preset_obj["id"] if preset_obj else None,
+            "label": ("当前接口 · " if is_current else "") + (preset_obj["label"] if preset_obj else "自定义接口"),
+            "ai_url": r.get("ai_url") or (preset_obj["ai_url"] if preset_obj else cur_url),
+            "ai_protocol": r.get("protocol") or (preset_obj["ai_protocol"] if preset_obj else cur_proto),
+            "is_current": bool(is_current or (r.get("ai_url") and _norm_ep_key(r["ai_url"], r.get("protocol")) == cur_ep)),
+            "reachable": bool(r.get("ok")),
+            "ms": int(r.get("ms") or 0),
+            "models": models,
+            "model_details": details,
+        }
+        if is_current and preset_obj is None:
+            for p in non_tpl:
+                if p["id"] in results_map and _norm_ep_key(p["ai_url"], p["ai_protocol"]) == cur_ep:
+                    g["matched_preset_id"] = p["id"]
+                    break
+        if not r.get("ok") and r.get("error"):
+            g["error"] = r.get("error")
+        if unverified:
+            g["unverified_models"] = True
+        return g
+
+    groups.append(_pack_group(None, cur_r, True))
+    for p in non_tpl:
+        if _norm_ep_key(p["ai_url"], p["ai_protocol"]) == cur_ep:
+            continue  # already represented by the current-interface group
+        pp, r = results_map.get(p["id"], (p, {"ok": False, "error": "未探测", "ms": 0}))
+        groups.append(_pack_group(pp, r, False))
+    out = {
+        "ok": True,
+        "version": VERSION,
+        "current": {
+            "model": CFG["model"], "ai_url": cur_url, "ai_protocol": cur_proto,
+            "think": bool(CFG.get("think", True)), "has_api_key": bool(cur_key),
+            "model_fast": str(CFG.get("model_fast") or ""), "model_heal": str(CFG.get("model_heal") or ""),
+        },
+        "groups": groups,
+        "templates": [{"preset_id": t["id"], "label": t["label"], "ai_url": t["ai_url"], "ai_protocol": t["ai_protocol"]} for t in tpl],
+        "ts": int(time.time()),
+        "cache_age_s": 0,
+    }
+    with _MODELS_LIST_LOCK:
+        _MODELS_LIST_CACHE["data"] = out
+        _MODELS_LIST_CACHE["ts"] = time.time()
+    return out
+
+
+def _ai_probe_once():
+    proto = "openai" if _use_openai() else "ollama"
+    r = _probe_models_at(CFG["ai_url"], proto, CFG.get("ai_api_key") or "", timeout=5)
+    out = {"ok": bool(r.get("ok")), "models": r.get("models") or [], "protocol": r.get("protocol") or proto, "ms": r.get("ms") or 0}
+    if "max_context" in r and r.get("max_context") is not None:
+        out["max_context"] = r.get("max_context")
+    if "images" in r:
+        out["images"] = bool(r.get("images"))
+    if not out["ok"]:
+        out["error"] = r.get("error") or "AI 模型接口不可达"
+    return out
 
 
 def _ai_probe_sync():
@@ -3750,9 +4114,13 @@ def handle_get(handler, p, qs):
                    "stall_limit": int(CFG.get("stall_limit") or 4),
                    "max_tokens": int(CFG.get("max_tokens") or 8192), "has_api_key": bool(str(CFG.get("ai_api_key") or "").strip()), "skill_auto_heal": bool(CFG.get("skill_auto_heal", True)),
                    "ai_protocol": "openai" if _use_openai() else "ollama",
+                   "think": bool(CFG.get("think", True)), "model_routes": dict(CFG.get("model_routes") or {}),
                    "vision_enabled": bool(CFG.get("vision_enabled", True)), "skills_enabled": bool(CFG.get("skills_enabled", True)), "model_fast": str(CFG.get("model_fast") or ""), "model_heal": str(CFG.get("model_heal") or ""),
                    "evolve_paths": {"trace_dir": _trace_dir(), "patterns": str(CFG.get("evolve_patterns") or ""), "patterns_loaded": bool(_patterns()), "capture": bool(CFG.get("evolve_capture", True))}}
         return _send_json(handler, cfg_out)
+    if p == "/api/ext/models":
+        force = str(q("refresh", "0") or "") in ("1", "true", "yes")
+        return _send_json(handler, _build_models_overview(force=force))
     if p == "/api/ext/status":
         ai = _ai_probe_sync() if q("probe") in ("now", "sync") else _ai_probe_cached(force=q("probe") in ("1", "true"))   # 0.12.0 后台探活缓存，status 不再被 Ollama 慢响应拖 5s
         rel = _release_info()
@@ -3891,14 +4259,74 @@ def handle_post(handler, p, body):
     if p == "/api/ext/config":
         if not isinstance(body, dict):
             return _send_json(handler, {"ok": False, "error": "body must be object"}, code=400)
+        if body.get("action") == "probe_models":
+            try:
+                body_in = body
+                pid_in = str(body_in.get("preset_id") or "").strip()
+                preset_in = _find_model_preset(pid_in) if pid_in else None
+                if pid_in and not preset_in:
+                    return _send_json(handler, {"ok": False, "error": "未知预设 preset_id：" + pid_in}, code=400)
+                u_in = str(body_in.get("ai_url") or (preset_in or {}).get("ai_url") or CFG.get("ai_url") or "").strip()[:300]
+                proto_in = str(body_in.get("ai_protocol") or (preset_in or {}).get("ai_protocol") or ("openai" if _use_openai() else "ollama")).strip().lower()
+                if proto_in not in ("openai", "ollama"):
+                    return _send_json(handler, {"ok": False, "error": "ai_protocol 只能是 openai 或 ollama"}, code=400)
+                if not (u_in.startswith("http://") or u_in.startswith("https://")):
+                    return _send_json(handler, {"ok": False, "error": "ai_url 需以 http:// 或 https:// 开头"}, code=400)
+                key_in = str(body_in.get("ai_api_key") or "").strip()
+                if not key_in or key_in == "********":
+                    key_in = str((preset_in or {}).get("ai_api_key") or "").strip()
+                    if not key_in:
+                        _same_orig = (urllib.parse.urlsplit(u_in).netloc.lower() == urllib.parse.urlsplit(str(CFG.get("ai_url") or "")).netloc.lower())
+                        if _same_orig:
+                            key_in = str(CFG.get("ai_api_key") or "").strip()
+                pr = _probe_models_at(u_in, proto_in, key_in, timeout=6.0)
+                ping_res = None
+                pm = str(body_in.get("ping_model") or "").strip()
+                if pm:
+                    ping_res = _ping_model_at(u_in, proto_in, key_in, pm, timeout=30.0)
+                _MODELS_LIST_CACHE["ts"] = 0.0
+                ok_all = bool(pr.get("ok")) and (bool(ping_res.get("ok")) if ping_res is not None else True)
+                resp_out = {"ok": ok_all, "probe": pr, "models": pr.get("models") or [], "model_details": pr.get("model_details") or [],
+                            "ai_url": pr.get("ai_url") or u_in, "ai_protocol": proto_in}
+                if not pr.get("ok"):
+                    resp_out["error"] = pr.get("error") or "模型列表探测失败"
+                if ping_res is not None:
+                    resp_out["ping"] = ping_res
+                    if pr.get("ok") and not ping_res.get("ok"):
+                        resp_out["error"] = "模型对话验证未通过：" + str(ping_res.get("error") or "返回空内容")
+                return _send_json(handler, resp_out)
+            except Exception as exc:
+                return _send_json(handler, {"ok": False, "error": str(exc)[:200]}, code=400)
         try:
             changed = []
+            body = dict(body)
+            if body.get("preset_id"):
+                _preset = _find_model_preset(body.get("preset_id"))
+                if not _preset:
+                    return _send_json(handler, {"ok": False, "error": "未知预设 preset_id：" + str(body.get("preset_id"))[:60]}, code=400)
+                if "ai_url" not in body and _preset.get("ai_url"):
+                    body["ai_url"] = _preset["ai_url"]
+                if "ai_protocol" not in body and _preset.get("ai_protocol"):
+                    body["ai_protocol"] = _preset["ai_protocol"]
+                if "ai_api_key" not in body and _preset.get("ai_api_key"):
+                    body["ai_api_key"] = _preset["ai_api_key"]
+            _prev_ai_url_0375 = str(CFG.get("ai_url") or "")
             if "ai_url" in body:
                 u = str(body.get("ai_url") or "").strip()[:300]
                 if not u:
                     return _send_json(handler, {"ok": False, "error": "ai_url 不能为空"}, code=400)
+                if not (u.startswith("http://") or u.startswith("https://")):
+                    return _send_json(handler, {"ok": False, "error": "ai_url 需以 http:// 或 https:// 开头"}, code=400)
                 CFG["ai_url"] = u.rstrip("/")
                 changed.append("ai_url")
+            _bkey_0375 = str(body.get("ai_api_key") or "").strip()
+            if ("ai_url" in body or "preset_id" in body) and CFG.get("ai_api_key") and _bkey_0375 in ("", "********"):
+                _o_old = urllib.parse.urlsplit(_prev_ai_url_0375).netloc.lower()
+                _o_new = urllib.parse.urlsplit(str(CFG.get("ai_url") or "")).netloc.lower()
+                if _o_old and _o_new and _o_old != _o_new:
+                    CFG["ai_api_key"] = ""
+                    if "ai_api_key" not in changed:
+                        changed.append("ai_api_key")
             if "ai_api_key" in body:
                 k = str(body.get("ai_api_key") or "").strip()[:300]
                 if k and k != "********":
@@ -3934,7 +4362,21 @@ def handle_post(handler, p, body):
             if isinstance(body.get("model_routes"), dict):
                 CFG["model_routes"] = {str(k)[:40]: str(v)[:120] for k, v in body["model_routes"].items() if v}
                 changed.append("model_routes")
+            if body.get("reset_routes"):
+                CFG["model_fast"] = ""
+                CFG["model_heal"] = ""
+                CFG["model_routes"] = {}
+                for rk in ("model_fast", "model_heal", "model_routes"):
+                    if rk not in changed:
+                        changed.append(rk)
+            if ("model" in body or "ai_url" in body or "ai_protocol" in body or "preset_id" in body) and "think" not in body:
+                if not _use_openai():
+                    _sup_th = _ollama_thinking_supported(CFG.get("ai_url"), CFG.get("model"))
+                    if _sup_th is False and CFG.get("think"):
+                        CFG["think"] = False
+                        changed.append("think")
             _AI_PROBE["ts"] = 0
+            _MODELS_LIST_CACHE["ts"] = 0.0
             if body.get("persist", True):
                 try:
                     on_disk = {}
@@ -3944,7 +4386,7 @@ def handle_post(handler, p, body):
                     for k in ("ai_url", "ai_protocol", "model", "max_tokens", "max_turn_sec", "stall_limit", "allow_login_auto", "skills_enabled", "skill_auto_heal", "vision_enabled", "think", "model_fast", "model_heal", "confirm_mode", "model_routes"):
                         if k in CFG:
                             on_disk[k] = CFG[k]
-                    if body.get("persist_key"):
+                    if body.get("persist_key", True):
                         on_disk["ai_api_key"] = CFG.get("ai_api_key", "")
                     os.makedirs(os.path.dirname(CFG_FILE), exist_ok=True)
                     tmp_p = CFG_FILE + ".tmp"
@@ -3953,8 +4395,9 @@ def handle_post(handler, p, body):
                     os.replace(tmp_p, CFG_FILE)
                 except Exception as pexc:
                     return _send_json(handler, {"ok": False, "error": "配置已应用到内存，但保存配置文件失败：" + str(pexc)[:160]}, code=200)
-            return _send_json(handler, {"ok": True, "changed": changed, "model": CFG["model"], "ai_url": CFG["ai_url"],
-                                        "ai_protocol": "openai" if _use_openai() else "ollama",
+            return _send_json(handler, {"ok": True, "changed": changed, "version": VERSION, "model": CFG["model"], "ai_url": CFG["ai_url"],
+                                        "ai_protocol": "openai" if _use_openai() else "ollama", "think": bool(CFG.get("think", True)),
+                                        "model_fast": str(CFG.get("model_fast") or ""), "model_heal": str(CFG.get("model_heal") or ""),
                                         "has_api_key": bool(str(CFG.get("ai_api_key") or "").strip())})
         except Exception as exc:
             return _send_json(handler, {"ok": False, "error": str(exc)[:200]}, code=400)
@@ -4028,8 +4471,9 @@ def handle_post(handler, p, body):
         try:
             answer, _msgs, steps = run_chat(client_id, str(body.get("message") or "").strip(), body.get("context") or {},
                                             str(body.get("conversation_id") or ""), sse, reset=bool(body.get("reset")))
-            sse("answer", {"content": answer, "steps": steps})
-            sse("done", {"steps": len(steps)})
+            _used_m = (steps[-1].get("model") if steps and isinstance(steps[-1], dict) else None) or CFG["model"]
+            sse("answer", {"content": answer, "steps": steps, "model": _used_m})
+            sse("done", {"steps": len(steps), "model": _used_m})
         except Exception as exc:
             try:
                 sse("error", {"message": "%s" % exc})
@@ -4054,7 +4498,7 @@ def handle_post(handler, p, body):
         answer, _msgs, steps = run_chat(str(body.get("client_id") or ""), str(body.get("message") or "").strip(), body.get("context") or {},
                                         str(body.get("conversation_id") or ""), lambda e, d: events.append((e, d)), reset=bool(body.get("reset")), confirm=False)
         images = [d for e, d in events if e == "images"]
-        return _send_json(handler, {"ok": True, "answer": answer, "steps": steps, "images": images})
+        return _send_json(handler, {"ok": True, "answer": answer, "steps": steps, "images": images, "model": (steps[-1].get("model") if steps and isinstance(steps[-1], dict) else None) or CFG["model"]})
     if p == "/api/ext/evolve/feedback":
         rating = str(body.get("rating") or "").lower()
         if rating not in ("up", "down"):

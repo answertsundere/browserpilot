@@ -65,6 +65,41 @@
       <button type="button" class="seg-b" data-set-scheme="dark">深色</button>
     </div>
   </div>
+  <div class="model-pop" id="model-pop" role="dialog" aria-label="切换 AI 模型" hidden>
+    <div class="mp-head">
+      <div class="mp-head-txt">
+        <div class="mp-title">切换模型</div>
+        <div class="mp-sub" id="mp-current-sub">正在读取模型配置…</div>
+      </div>
+      <button type="button" class="mp-btn ghost" id="mp-refresh" title="重新拉取各模型服务列表">刷新</button>
+    </div>
+    <div class="mp-msg" id="mp-msg" hidden></div>
+    <div class="mp-groups" id="mp-groups"><div class="mp-empty">正在拉取可用模型列表…</div></div>
+    <details class="mp-custom" id="mp-custom">
+      <summary>自定义接口 / API Key（OpenAI 兼容或 Ollama）</summary>
+      <div class="mp-form">
+        <select id="mp-protocol">
+          <option value="openai">OpenAI 兼容接口（/v1）</option>
+          <option value="ollama">Ollama 原生协议（/api/chat）</option>
+        </select>
+        <input type="text" id="mp-url" placeholder="https://api.openai.com 或 http://127.0.0.1:11434">
+        <input type="password" id="mp-key" autocomplete="off" placeholder="API Key（本地服务可留空；留空沿用已存 Key）">
+        <div class="mp-row">
+          <input type="text" id="mp-model" list="mp-dl" placeholder="输入模型名，或点「拉取」获取">
+          <button type="button" class="mp-btn" id="mp-fetch-models">拉取</button>
+        </div>
+        <datalist id="mp-dl"></datalist>
+        <div class="mp-row end">
+          <button type="button" class="mp-btn primary" id="mp-custom-apply">验证并切换</button>
+        </div>
+      </div>
+    </details>
+    <div class="mp-foot">
+      <label class="mp-think-lbl" title="切换模型后关闭高速/自愈模型分流，让首轮和后续轮次都使用所选主模型"><input type="checkbox" id="mp-reset-routes" checked> 统一主模型</label>
+      <label class="mp-think-lbl" title="模型不支持深度思考时会自动降级关闭"><input type="checkbox" id="mp-think-toggle"> 思考</label>
+      <button type="button" class="mp-link" id="mp-open-options">高级设置</button>
+    </div>
+  </div>
 </header>
 
 <div class="upd" id="upd" hidden>

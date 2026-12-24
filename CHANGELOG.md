@@ -2,6 +2,14 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.37.5 — One-click AI model switching (side panel + Options) & cross-origin key protection
+
+- **Side panel model picker**: click the model capsule to switch among grouped models discovered from the current endpoint and configured `model_presets.json` / `BP_MODEL_PRESETS` sources (`GET /api/ext/models`). Embedding models filtered out; thinking capability badges; cross-protocol (`openai` ↔ `ollama`) switching updates `ai_url`, `ai_protocol` and `model` atomically and clears stale `model_fast`/`model_heal`/`model_routes` via `reset_routes`.
+- **Verify-before-switch custom endpoints**: inside the side panel, pull models from any OpenAI-compatible or Ollama URL and run a real `probe_models` + `ping_model` chat verification before applying; invalid models are rejected without changing the active configuration.
+- **Options AI card**: preset selector auto-fills URL/protocol and provides model dropdown fetch + real ping before saving; saving a preset also passes `preset_id` so preset API keys are applied properly.
+- **Cross-origin credential protection**: probing or switching to a different `host:port` without an explicit new API key no longer forwards the current endpoint's `Authorization: Bearer` token. Same-origin model switches preserve the key.
+- **Robustness**: non-thinking Ollama models auto-disable `think` on switch; `chat_template_kwargs` HTTP 400 fallback retries without that field; `/v1` Ollama base URL normalization; `BP_CONFIG_FILE` env override for isolated config paths.
+
 ## v0.37.4 — Async-history `imOpen` settle floor (`thread.minSettleMs`)
 
 - `im_engine.js`: `imOpen` supports opt-in `spec.thread.minSettleMs` (0–2500 ms, default `0` = unchanged). When a workbench renders cached live bubbles synchronously and fetches full history asynchronously, setting `minSettleMs` prevents `im_open` from declaring stability on a partial (e.g. 1-bubble) cache render before the history fetch completes.

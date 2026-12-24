@@ -209,55 +209,158 @@
     renderCdList();
   }
 
-  // ---- v0.30.0 AI 模型与技能配置（直接读写本地后端 CFG，无需重启 standalone.py）
-  async function dashJson(path, method, bodyObj) {
-    const r = await chrome.runtime.sendMessage({ type: "dash", path, method: method || "GET", body: bodyObj ? JSON.stringify(bodyObj) : undefined });
+  // ---- AI 模型与技能配置（v0.37.5 支持预设下拉、即时拉取、真实对话验证、深度思考自动降级）
+  async function aiDashJson(path, method, bodyObj, timeoutMs) {
+    const r = await chrome.runtime.sendMessage({
+      type: "dash", path, method: method || "GET",
+      body: bodyObj ? JSON.stringify(bodyObj) : undefined,
+      timeoutMs: timeoutMs || 30000
+    });
     if (r && r.data) return r.data;
-    return { ok: false, error: (r && (r.error || r.text)) || "请求失败" };
+    return { ok: false, error: (r && (r.error || r.text)) || "请求失败（请先在看板连接卡片保存并测试看板地址）" };
+  }
+  function aiEscHtml(x) {
+    return String(x == null ? "" : x).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function aiMsgSet(t, kind) {
+    const m = $("#ai-msg");
+    if (!m) return;
+    m.textContent = t || "";
+    m.className = "msg" + (kind ? " " + kind : "");
+  }
+  let aiPresetCache = null;
+  function aiFillModelOptions(models, details) {
+    const ms = Array.isArray(models) ? models : [];
+    if ($("#ai-models-dl")) $("#ai-models-dl").innerHTML = ms.map((m) => '<option value="' + aiEscHtml(m) + '"></option>').join("");
+    const sel = $("#ai-model-select");
+    if (sel) {
+      const cur = $("#ai-model").value.trim();
+      const thMap = {};
+      (details || []).forEach((d) => { if (d && d.id) thMap[d.id] = d.thinking; });
+      sel.innerHTML = '<option value="">下拉选模型（共 ' + ms.length + ' 个）</option>' + ms.map((m) => '<option value="' + aiEscHtml(m) + '">' + aiEscHtml(m) + (thMap[m] === true ? " · 思考" : "") + '</option>').join("");
+      if (ms.includes(cur)) sel.value = cur;
+    }
+  }
+  function aiRenderGroupsPreview(ov) {
+    const box = $("#ai-groups-preview");
+    if (!box || !ov) return;
+    const groups = ov.groups || [];
+    box.innerHTML = groups.map((g, i) => {
+      const dotC = g.reachable ? "var(--ok)" : "var(--err)";
+      return '<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border:1px solid var(--border-subtle);border-radius:999px;background:var(--bg-surface)">' +
+        '<span style="width:6px;height:6px;border-radius:50%;background:' + dotC + '"></span>' + aiEscHtml(g.label) + '（' + (g.models || []).length + ' 个）</span>';
+    }).join("");
+  }
+  async function loadAiPresetOptions() {
+    if (!$("#ai-preset")) return;
+    const ov = await aiDashJson("/api/ext/models", "GET", null, 20000);
+    if (!ov || !ov.ok) return;
+    aiPresetCache = ov;
+    aiRenderGroupsPreview(ov);
+    const opts = ['<option value="">选择预设自动填入（也可手动填写下方地址）</option>'];
+    (ov.groups || []).forEach((g) => {
+      opts.push('<option value="' + aiEscHtml(g.ai_url) + '" data-proto="' + aiEscHtml(g.ai_protocol) + '" data-preset="' + aiEscHtml(g.matched_preset_id || g.preset_id || "") + '" data-models="' + aiEscHtml((g.models || []).join("\n")) + '">' + aiEscHtml(g.label) + (g.reachable ? "" : "（当前离线）") + '</option>');
+    });
+    (ov.templates || []).forEach((t) => {
+      opts.push('<option value="' + aiEscHtml(t.ai_url) + '" data-proto="' + aiEscHtml(t.ai_protocol) + '" data-preset="' + aiEscHtml(t.preset_id || "") + '" data-models="">' + aiEscHtml(t.label) + '</option>');
+    });
+    $("#ai-preset").innerHTML = opts.join("");
   }
   async function loadAiCfg() {
     if (!$("#ai-model")) return;
-    const cfg = await dashJson("/api/ext/config");
-    if (!cfg || !cfg.ok) { $("#ai-msg").textContent = "未能连接后端（请先在上方保存并测试连接）"; $("#ai-msg").className = "msg err"; return; }
+    const cfg = await aiDashJson("/api/ext/config", "GET", null, 15000);
+    if (!cfg || !cfg.ok) { aiMsgSet("未能连接后端（请先在上方保存并测试看板连接）", "err"); return; }
     $("#ai-protocol").value = cfg.ai_protocol === "ollama" ? "ollama" : "openai";
     $("#ai-url").value = cfg.ai_url || "";
     $("#ai-model").value = cfg.model || "";
     $("#ai-key").value = "";
-    $("#ai-key").placeholder = cfg.has_api_key ? "已设置 API Key（留空表示不修改）" : "sk-...（本地 Ollama 可留空）";
+    $("#ai-key").placeholder = cfg.has_api_key ? "已设置 API Key（留空表示不修改）" : "sk-...（本地服务可留空）";
     if ($("#ai-model-fast")) $("#ai-model-fast").value = cfg.model_fast || "";
     if ($("#ai-model-heal")) $("#ai-model-heal").value = cfg.model_heal || "";
+    if ($("#ai-think")) $("#ai-think").checked = cfg.think !== false;
+    if ($("#ai-vision")) $("#ai-vision").checked = cfg.vision_enabled !== false;
     if ($("#ai-skills-enabled")) $("#ai-skills-enabled").checked = cfg.skills_enabled !== false;
     if ($("#ai-skill-heal")) $("#ai-skill-heal").checked = cfg.skill_auto_heal !== false;
     if ($("#ai-auto-login")) $("#ai-auto-login").checked = cfg.allow_login_auto !== false;
+    // also prefill dropdown for current endpoint (best-effort, no UI noise)
+    aiDashJson("/api/ext/config", "POST", { action: "probe_models", ai_url: cfg.ai_url, ai_protocol: cfg.ai_protocol }, 12000).then((r) => {
+      if (r && r.ok && (r.models || []).length) aiFillModelOptions(r.models, r.model_details);
+    }).catch(() => {});
+    loadAiPresetOptions();
   }
   if ($("#ai-save")) {
     loadAiCfg();
+    if (location.hash === "#ai-card") {
+      setTimeout(() => { const c = $("#ai-card"); if (c) c.scrollIntoView({ behavior: "smooth", block: "start" }); }, 120);
+    }
+    $("#ai-preset").addEventListener("change", () => {
+      const sel = $("#ai-preset");
+      const opt = sel.options[sel.selectedIndex];
+      if (!opt || !opt.value) return;
+      $("#ai-url").value = opt.value;
+      $("#ai-protocol").value = opt.getAttribute("data-proto") === "ollama" ? "ollama" : "openai";
+      const ms = (opt.getAttribute("data-models") || "").split("\n").map((x) => x.trim()).filter(Boolean);
+      if (ms.length) $("#ai-model").value = ms[0];
+      aiFillModelOptions(ms, []);
+      $("#ai-key").value = "";
+      $("#ai-key").placeholder = opt.getAttribute("data-preset") ? "预设已配内置访问方式（也可覆盖填入自己的 Key）" : "填入该接口的 API Key（可留空）";
+      aiMsgSet("已填入预设「" + opt.textContent.replace(/（.*$/, "") + "」到表单（尚未保存生效），可点「保存 AI 配置」或先「测试连接 / 拉取模型」", "");
+    });
+    if ($("#ai-model-select")) {
+      $("#ai-model-select").addEventListener("change", () => {
+        const v = $("#ai-model-select").value;
+        if (v) $("#ai-model").value = v;
+      });
+    }
     $("#ai-save").addEventListener("click", async () => {
-      $("#ai-msg").textContent = "保存中…"; $("#ai-msg").className = "msg";
+      aiMsgSet("保存中…", "");
       const body = {
         ai_url: $("#ai-url").value.trim(), ai_protocol: $("#ai-protocol").value, model: $("#ai-model").value.trim(),
         model_fast: ($("#ai-model-fast") || {}).value || "", model_heal: ($("#ai-model-heal") || {}).value || "",
+        think: !!($("#ai-think") || {}).checked, vision_enabled: !!($("#ai-vision") || {}).checked,
         skills_enabled: !!($("#ai-skills-enabled") || {}).checked, skill_auto_heal: !!($("#ai-skill-heal") || {}).checked,
         allow_login_auto: !!($("#ai-auto-login") || {}).checked, persist: true, persist_key: !!($("#ai-persist-key") || {}).checked
       };
       if ($("#ai-key").value.trim()) body.ai_api_key = $("#ai-key").value.trim();
-      const r = await dashJson("/api/ext/config", "POST", body);
-      if (r && r.ok) { $("#ai-msg").textContent = "已保存并生效 · 模型 " + r.model + "（API Key " + (r.has_api_key ? "已设置" : "未设置") + "）"; $("#ai-msg").className = "msg ok"; loadAiCfg(); }
-      else { $("#ai-msg").textContent = "保存失败：" + ((r && r.error) || "未知错误"); $("#ai-msg").className = "msg err"; }
+      const selP = $("#ai-preset");
+      const selOpt = selP && selP.selectedIndex >= 0 ? selP.options[selP.selectedIndex] : null;
+      if (selOpt && selOpt.getAttribute("data-preset") && selOpt.value === body.ai_url && (selOpt.getAttribute("data-proto") || "openai") === body.ai_protocol) {
+        body.preset_id = selOpt.getAttribute("data-preset");
+      }
+      const r = await aiDashJson("/api/ext/config", "POST", body, 20000);
+      if (r && r.ok) { aiMsgSet("已保存并立即生效 · 模型 " + r.model + "（思考 " + (r.think ? "开" : "关") + " · API Key " + (r.has_api_key ? "已设置" : "未设置") + "）", "ok"); loadAiCfg(); loadAiPresetOptions(); }
+      else aiMsgSet("保存失败：" + ((r && r.error) || "未知错误"), "err");
     });
     $("#ai-probe").addEventListener("click", async () => {
-      $("#ai-msg").textContent = "正在探测模型列表…"; $("#ai-msg").className = "msg";
-      const r = await dashJson("/api/ext/status?probe=now");
-      if (r && r.ai && r.ai.ok) {
-        const ms = r.ai.models || [];
-        $("#ai-msg").textContent = "AI 在线（" + (r.ai.ms || 0) + "ms）· 可用模型 " + (ms.length || "未知") + " 个" + (ms.length ? "：" + ms.slice(0, 4).join(", ") : "");
-        $("#ai-msg").className = "msg ok";
-        if ($("#ai-models-dl")) $("#ai-models-dl").innerHTML = ms.map((m) => '<option value="' + String(m).replace(/"/g, "&quot;") + '"></option>').join("");
+      aiMsgSet("正在用当前表单里的地址与 Key 探测模型列表（无需先保存）…", "");
+      const body = { action: "probe_models", ai_url: $("#ai-url").value.trim(), ai_protocol: $("#ai-protocol").value };
+      if ($("#ai-key").value.trim()) body.ai_api_key = $("#ai-key").value.trim();
+      const r = await aiDashJson("/api/ext/config", "POST", body, 25000);
+      const pr = (r && r.probe) || {};
+      if (r && pr.ok) {
+        const ms = r.models || [];
+        aiFillModelOptions(ms, r.model_details);
+        if (!$("#ai-model").value.trim() && ms.length) $("#ai-model").value = ms[0];
+        aiMsgSet("AI 连接成功（" + (pr.ms || 0) + "ms）· 可用对话模型 " + ms.length + " 个" + (ms.length ? "：" + ms.slice(0, 6).join(", ") + (ms.length > 6 ? " …" : "") : ""), "ok");
       } else {
-        $("#ai-msg").textContent = "AI 连接异常：" + ((r && r.ai && r.ai.error) || (r && r.error) || "请检查地址与 Key（保存后再探测以应用新地址）");
-        $("#ai-msg").className = "msg err";
+        aiMsgSet("AI 连接异常：" + ((r && r.error) || pr.error || "请检查地址、协议与 API Key"), "err");
       }
     });
+    if ($("#ai-ping")) {
+      $("#ai-ping").addEventListener("click", async () => {
+        const m = $("#ai-model").value.trim();
+        if (!m) { aiMsgSet("请先填写模型名", "err"); return; }
+        aiMsgSet("正在向模型 " + m + " 发起一次最小真实对话验证（新模型首次加载可能需十几秒）…", "");
+        const body = { action: "probe_models", ai_url: $("#ai-url").value.trim(), ai_protocol: $("#ai-protocol").value, ping_model: m };
+        if ($("#ai-key").value.trim()) body.ai_api_key = $("#ai-key").value.trim();
+        const r = await aiDashJson("/api/ext/config", "POST", body, 55000);
+        if (r && r.ping && r.ping.ok) {
+          aiMsgSet("真实对话验证通过！模型 " + r.ping.model + " 用时 " + r.ping.ms + "ms 回复：「" + (r.ping.sample || "") + "」。点「保存 AI 配置」即可应用。", "ok");
+        } else {
+          aiMsgSet("真实对话验证未通过：" + ((r && (r.ping && r.ping.error || r.error)) || "返回空内容") + "（地址/Key 连不上或模型名不对）", "err");
+        }
+      });
+    }
   }
 
   let curSafety = "auto";

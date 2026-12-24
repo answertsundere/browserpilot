@@ -33,4 +33,5 @@ jobs:
           python tests/test_v033_runtime.py --no-browser
           python tests/test_v035_reliability.py --no-browser
           python tests/test_v036_im.py --no-browser
+          python tests/test_model_switch.py
           python tests/test_v037_im_send.py --no-browser
