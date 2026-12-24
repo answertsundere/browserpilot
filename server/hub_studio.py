@@ -879,7 +879,7 @@ async function loadEnvs(){{
   }} catch(_){{}}
   loadImSend().catch(()=>{{}});
 }}
-// v0.37.0 SPEC-004 / v0.37.3 UX fix: standalone loadImSend, called by both loadEnvs and loadAll so drafts stay fresh on every tab.
+// v0.37.0 SPEC-004 / v0.37.4 UX fix: standalone loadImSend, called by both loadEnvs and loadAll so drafts stay fresh on every tab.
 // Never wipe an in-progress textarea on the 10s auto-refresh; render full 16-char draft_id and add a cancel-edit button.
 async function loadImSend(){{
   try {{

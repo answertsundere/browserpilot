@@ -915,6 +915,16 @@ def handle_send(body):
     if dk:
         _ikey_pre = _make_idem_key(env_id, str(body.get("account_id") or env.get("account_id") or env_id), pk, dk)
         _irow_pre = _idem_lookup_by_key(_ikey_pre)
+        _st_pre = str(_irow_pre.get("status") or "") if _irow_pre else ""
+        if _st_pre == "unknown":
+            # v0.37.4：unknown 防盲重发保护优先于 limits（只拒绝不发送，避免 409 E_UNKNOWN 被限速 429 E_LIMIT 掩盖诱导重试）
+            d_u, h_u = _err("E_UNKNOWN", 409, "相同五元组任务结果未知，请先调用 POST /api/ext/im/reconcile 对账，禁止盲目重发。",
+                            needs_reconcile=True, job_id=_irow_pre.get("job_id"))
+            return d_u, h_u
+        if _st_pre == "inflight":
+            # v0.37.4：同五元组正在执行也优先于 limits 返回 409 E_INFLIGHT（只拒绝不发送）
+            d_i, h_i = _err("E_INFLIGHT", 409, "相同五元组任务正在执行，禁止并发重发。", job_id=_irow_pre.get("job_id"))
+            return d_i, h_i
         if _irow_pre and str(_irow_pre.get("status") or "") == "done":
             try:
                 _first_pre = json.loads(_irow_pre.get("result_json") or "null") or {}

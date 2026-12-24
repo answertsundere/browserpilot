@@ -41,7 +41,7 @@ import ext_api  # noqa: E402
 import hub_studio  # noqa: E402
 
 ORIG = "chrome-extension://" + "a" * 32
-CAPS_FULL = {"extension_version": "0.37.3", "protocol_version": 3,
+CAPS_FULL = {"extension_version": "0.37.4", "protocol_version": 3,
              "tools": ["snapshot", "extract", "open", "wait", "click", "im_map", "im_list", "im_open", "im_read", "im_sync", "im_send"],
              "spec_versions": {"SPEC-001": 1, "SPEC-002": 1, "SPEC-003": 1, "SPEC-004": 1, "im_demo": 1, "im_send_test": 1},
              "persistent_outbox": True, "transports": ["extension"]}
@@ -1124,6 +1124,38 @@ check('U5a_list_search_spec_support',
 check('U5b_spinUntil_plain_delay_waits',
       'Plain delay path must actually wait durationMs' in _eng_src_u4z
       and 'await new Promise(r => setTimeout(r, remain));' in _eng_src_u4z)
+
+
+# U47_unknown_idem_precheck_before_limits: E_UNKNOWN/E_INFLIGHT guards precede rate-limit check_limits
+import textwrap as _tw_u47, pathlib as _pl_u47
+_ip_src_u47 = (_pl_u47.Path(__file__).resolve().parents[1] / 'server' / 'im_policy.py').read_text(encoding='utf-8')
+_seg_s5a_u47 = _ip_src_u47[_ip_src_u47.index("    # 5a. 幂等重放优先于 limits"): _ip_src_u47.index("    # 5. limits")]
+
+def _run_s5a_sim(st_row):
+    calls = {"limits": 0}
+    def _err(c, h=400, m="", **kw):
+        d = {"ok": False, "error": c, "code": c}
+        if m:
+            d["message"] = m
+        d.update(kw)
+        return d, int(h)
+    body_txt = "\n".join("    " + ln for ln in _tw_u47.dedent(_seg_s5a_u47).splitlines())
+    src_fn = ("def _fn(dk, _make_idem_key, _idem_lookup_by_key, _err, json, env_id, env, body, pk, _limits_sentinel):\n"
+              + body_txt + "\n    return _limits_sentinel()\n")
+    ns2 = {}
+    exec(compile(src_fn, "<s5a_u47>", "exec"), ns2)
+    def _lim():
+        calls["limits"] += 1
+        return ({"error": "E_LIMIT"}, 429)
+    res = ns2["_fn"]("dk_u47", lambda *a, **k: ("e", "a", "im_send", "p", "dk_u47"), lambda k: st_row,
+                     _err, __import__("json"), "e", {}, {}, "p", _lim)
+    return res[0], res[1], calls["limits"]
+
+_bu, _hu, _lcu = _run_s5a_sim({"status": "unknown", "job_id": "job_u47"})
+_bi, _hi, _lci = _run_s5a_sim({"status": "inflight", "job_id": "job_u47i"})
+check('U47_unknown_idem_precheck_before_limits',
+      _hu == 409 and _bu.get("error") == "E_UNKNOWN" and _bu.get("needs_reconcile") is True and _bu.get("job_id") == "job_u47" and _lcu == 0
+      and _hi == 409 and _bi.get("error") == "E_INFLIGHT" and _lci == 0)
 
 
 if __name__ == "__main__":

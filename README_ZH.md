@@ -154,6 +154,7 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 - **v0.37.2 Hub 审批与只读租约加固**：Hub 草稿审批卡（`#im-drafts`）自动刷新待审草稿、完整展示 `data-draft-id`，内联编辑期间不被 10s 自动刷新覆盖；只读 `im_*` 任务响应丢失时在 6s 后最多安全重投一次，写任务（`im_send`）绝不自动重投。
 
 - v0.37.3: `im_engine` supports `spec.list.activeClass` and `data-key` list/thread signatures so customer-specific IM workbench specs can be delivered remotely from `/api/ext/im/specs` without rebuilding the extension.
+- v0.37.4: `im_open` supports opt-in `spec.thread.minSettleMs` (default `0`) so async-loading IM workbenches finish fetching full history before thread stability is declared.
 
 ### 🔌 API Sense Replay 接口重放（第 18 个工具 `browser_api`）
 - 自动记录页面自己发出的只读 XHR/fetch 模板，剔除 `Cookie`、`Authorization`、`sign`、`token` 请求头与敏感参数。

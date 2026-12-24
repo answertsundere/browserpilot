@@ -152,6 +152,7 @@ When more than one Chrome profile / computer is attached to the same backend, Br
 - **v0.37.2 Hub approval & lease hardening**: Hub draft card (`#im-drafts`) auto-refreshes pending drafts with full `data-draft-id` and protects in-progress inline edits from refresh overwrites; read-only `im_*` jobs whose `jobs/next` response is lost are safely redelivered at most once after 6 s, while write ops (`im_send`) are never auto-redelivered.
 
 - v0.37.3: `im_engine` supports `spec.list.activeClass` and `data-key` list/thread signatures so customer-specific IM workbench specs can be delivered remotely from `/api/ext/im/specs` without rebuilding the extension.
+- v0.37.4: `im_open` supports opt-in `spec.thread.minSettleMs` (default `0`) so async-loading IM workbenches finish fetching full history before thread stability is declared.
 
 ### 🔌 API Sense Replay (`browser_api`)
 - Records the read-only XHR/fetch templates a page already makes (headers `Cookie`, `Authorization`, `sign`, `token` stripped; URL credentials masked).

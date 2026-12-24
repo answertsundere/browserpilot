@@ -697,6 +697,8 @@
     } catch (_) {
       try { el.click(); } catch (__) {}
     }
+    const clickDoneAt = Date.now();
+    const minSettleMs = Math.min(2500, Math.max(0, Number(spec.thread.minSettleMs) || 0));
     const stableMs = Math.min(5000, Math.max(80, Number(spec.thread.stableMs) || 600));
     const hardDeadline = Date.now() + Math.min(Number(payload.timeout_ms) > 0 ? Number(payload.timeout_ms) : 8000, 12000);
     let lastSig = null, lastChange = Date.now(), stableOk = false;
@@ -710,7 +712,8 @@
       // 切会话后空列表常是「清空旧会话、尚未渲染新会话」的中间态：只有非空签名变化才用 stableMs 判稳，空/未变化须更长静默窗口
       const nonEmptyChanged = (bList.length > 0 && sig !== origSig);
       const needQuietMs = nonEmptyChanged ? stableMs : Math.max(stableMs * 4, 3000);
-      if (curPeerOk && Date.now() - lastChange >= needQuietMs) { stableOk = true; break; }
+      // v0.37.4 opt-in thread.minSettleMs: keep listening for late async history fetch rendering (e.g. cached 1 bubble -> full history)
+      if (curPeerOk && Date.now() - lastChange >= needQuietMs && Date.now() - clickDoneAt >= minSettleMs) { stableOk = true; break; }
       await yieldMacro();
     }
     const bubbles = qsa(doc, spec.thread.bubble);

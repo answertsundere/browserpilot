@@ -2,6 +2,13 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.37.4 — Async-history `imOpen` settle floor (`thread.minSettleMs`)
+
+- `im_engine.js`: `imOpen` supports opt-in `spec.thread.minSettleMs` (0–2500 ms, default `0` = unchanged). When a workbench renders cached live bubbles synchronously and fetches full history asynchronously, setting `minSettleMs` prevents `im_open` from declaring stability on a partial (e.g. 1-bubble) cache render before the history fetch completes.
+- `server/im_policy.py`: `unknown` and `inflight` five-tuple idempotency guards now run *before* `check_limits` in `handle_send` (`409 E_UNKNOWN` with `needs_reconcile: true`, and `409 E_INFLIGHT`), so an immediate retry of an unknown-outcome send is never masked by `429 E_LIMIT` / `minSendGapMs`. Neither branch dispatches a job (zero extra sends).
+- Verified end-to-end from a second machine's headed Chrome against a real IM workbench (remote custom IM spec with `activeClass`, `list.search`, `minSettleMs`): read-only primitives, live watch events, Hub approve-to-draft-action returning honest `typed`/`unknown` receipt, `409 E_UNKNOWN` on duplicate resubmission with zero extra clicks, and Hub reject gates.
+- Builds on v0.37.3 (`list.activeClass`, `list.search`, `data-key` signatures, zombie poll supersession, TTL non-destructive cancels, CSRF keep-alive connection close).
+
 ## v0.37.3 — IM engine custom active class & data-key signatures (remote spec ready)
 
 - `im_engine.js`: `spec.list.activeClass` lets a remote IM spec declare a custom active conversation class (e.g. `on`) in addition to `active`/`selected`/`is-active`/`is-selected`/`aria-selected`, so `currentPeerKey` resolves the active conversation straight from DOM.
