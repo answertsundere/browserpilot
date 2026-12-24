@@ -41,7 +41,7 @@ import ext_api  # noqa: E402
 import hub_studio  # noqa: E402
 
 ORIG = "chrome-extension://" + "a" * 32
-CAPS_FULL = {"extension_version": "0.37.5", "protocol_version": 3,
+CAPS_FULL = {"extension_version": "0.37.6", "protocol_version": 3,
              "tools": ["snapshot", "extract", "open", "wait", "click", "im_map", "im_list", "im_open", "im_read", "im_sync", "im_send"],
              "spec_versions": {"SPEC-001": 1, "SPEC-002": 1, "SPEC-003": 1, "SPEC-004": 1, "im_demo": 1, "im_send_test": 1},
              "persistent_outbox": True, "transports": ["extension"]}

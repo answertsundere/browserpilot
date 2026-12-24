@@ -31,7 +31,7 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.37.5"
+VERSION = "0.37.6"
 CFG_FILE = os.environ.get("BP_CONFIG_FILE") or os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",
@@ -3809,12 +3809,15 @@ def _load_model_presets():
         files.append(os.environ["BP_MODEL_PRESETS"])
     files.append(os.path.join(HERE, "model_presets.json"))
     out, seen = [], set()
+    auto_local_opt = False
     for fp in files:
         try:
             if not fp or not os.path.isfile(fp):
                 continue
             with open(fp, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
+            if isinstance(raw, dict) and raw.get("auto_local_ollama") is True:
+                auto_local_opt = True
             items = raw.get("presets") if isinstance(raw, dict) else raw
             if not isinstance(items, list):
                 continue
@@ -3846,7 +3849,10 @@ def _load_model_presets():
                 out.append(clean)
         except Exception:
             continue
-    if not out:
+    # v0.37.6: never auto-inject local 127.0.0.1:11434 Ollama by default. Servers often run local Ollama
+    # models unrelated to this assistant; only explicitly configured model_presets.json / BP_MODEL_PRESETS
+    # sources (or explicit top-level "auto_local_ollama": true opt-in) may add extra groups to the switcher.
+    if not out and auto_local_opt:
         cur = _norm_ep_key(CFG.get("ai_url"), "openai" if _use_openai() else "ollama")
         local = ("http://127.0.0.1:11434", "ollama")
         if local != cur:
@@ -3899,6 +3905,12 @@ def _build_models_overview(force=False):
             else:
                 results_map[p["id"]] = (p, r)
 
+    _cur_matched_label = None
+    for _p in non_tpl:
+        if _norm_ep_key(_p["ai_url"], _p["ai_protocol"]) == cur_ep:
+            _cur_matched_label = _p["label"]
+            break
+
     def _pack_group(preset_obj, r, is_current):
         models = list(r.get("models") or [])
         details = list(r.get("model_details") or [])
@@ -3909,7 +3921,7 @@ def _build_models_overview(force=False):
             unverified = True
         g = {
             "preset_id": preset_obj["id"] if preset_obj else None,
-            "label": ("当前接口 · " if is_current else "") + (preset_obj["label"] if preset_obj else "自定义接口"),
+            "label": ("当前接口 · " if is_current else "") + (preset_obj["label"] if preset_obj else (_cur_matched_label or "自定义接口")),
             "ai_url": r.get("ai_url") or (preset_obj["ai_url"] if preset_obj else cur_url),
             "ai_protocol": r.get("protocol") or (preset_obj["ai_protocol"] if preset_obj else cur_proto),
             "is_current": bool(is_current or (r.get("ai_url") and _norm_ep_key(r["ai_url"], r.get("protocol")) == cur_ep)),

@@ -33,7 +33,7 @@ import runtime_store as rs  # noqa: E402
 import ext_api  # noqa: E402
 
 CAPS = {
-    "extension_version": "0.37.5",
+    "extension_version": "0.37.6",
     "protocol_version": 3,
     "tools": ["snapshot", "click", "type", "key", "extract", "open", "wait", "scroll"],
     "spec_versions": {"SPEC-001": 1, "SPEC-002": 1},

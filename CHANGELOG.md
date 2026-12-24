@@ -2,6 +2,12 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.37.6 — Clean model switcher: no implicit local Ollama sources by default
+
+- **No implicit `127.0.0.1:11434` group**: `_load_model_presets()` no longer injects a local Ollama source when no external presets are configured, so local Ollama models installed on a server never appear in the model picker unless explicitly listed in `model_presets.json` / `BP_MODEL_PRESETS` (or opted in via top-level `"auto_local_ollama": true`). Custom URL/Key input remains available in the picker.
+- **Clear current-source label**: the current group header now uses the matched preset label (e.g. `当前接口 · My Preset`) instead of generic `当前接口 · 自定义接口`.
+- Retains all v0.37.6 model-switching features (side-panel one-click switching, cross-protocol OpenAI/Ollama, verify-before-switch custom endpoints, cross-origin API-key non-leak protection).
+
 ## v0.37.5 — One-click AI model switching (side panel + Options) & cross-origin key protection
 
 - **Side panel model picker**: click the model capsule to switch among grouped models discovered from the current endpoint and configured `model_presets.json` / `BP_MODEL_PRESETS` sources (`GET /api/ext/models`). Embedding models filtered out; thinking capability badges; cross-protocol (`openai` ↔ `ollama`) switching updates `ai_url`, `ai_protocol` and `model` atomically and clears stale `model_fast`/`model_heal`/`model_routes` via `reset_routes`.

@@ -156,6 +156,7 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 - v0.37.3: `im_engine` supports `spec.list.activeClass` and `data-key` list/thread signatures so customer-specific IM workbench specs can be delivered remotely from `/api/ext/im/specs` without rebuilding the extension.
 - v0.37.4: `im_open` supports opt-in `spec.thread.minSettleMs` (default `0`) so async-loading IM workbenches finish fetching full history before thread stability is declared.
 - v0.37.5: switch AI models any time from the side-panel model capsule or Options — grouped live model list, cross-protocol OpenAI/Ollama switching, verify-before-switch custom endpoints, and cross-origin API-key leak protection.
+- v0.37.6: model switcher no longer auto-adds local Ollama (`127.0.0.1:11434`) models unless explicitly configured in `model_presets.json`, and labels the current source by preset name.
 
 ### 🔌 API Sense Replay 接口重放（第 18 个工具 `browser_api`）
 - 自动记录页面自己发出的只读 XHR/fetch 模板，剔除 `Cookie`、`Authorization`、`sign`、`token` 请求头与敏感参数。

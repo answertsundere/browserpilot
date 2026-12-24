@@ -243,7 +243,7 @@ def main():
                 const r = await chrome.runtime.sendMessage({type:'dash', path:'/api/ext/status'});
                 return r && r.data ? r.data.version : ('ERR:' + JSON.stringify(r));
             }""")
-            record("E1 Options 真实 UI 保存后端地址，插件 Service Worker 成功连上隔离后端", ver == "0.37.5", {"version": ver, "sbase": sbase})
+            record("E1 Options 真实 UI 保存后端地址，插件 Service Worker 成功连上隔离后端", ver == "0.37.6", {"version": ver, "sbase": sbase})
 
             # ---------------- E2: Options #ai-card ----------------
             page.goto(base_ext + "/options.html#ai-card")

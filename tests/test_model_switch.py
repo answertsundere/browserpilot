@@ -390,6 +390,46 @@ def unit_and_inprocess_tests():
               and any(a == "Bearer explicit-new-key" for a in probe2_auths) and ("Bearer secret-key-of-current-origin" not in probe2_auths),
               {"ok": True})
 
+        # U11: no implicit local Ollama group when no model_presets.json exists (opt-in only)
+        empty_here = os.path.join(tmp, "empty_here_u11")
+        os.makedirs(empty_here, exist_ok=True)
+        os.environ["BP_MODEL_PRESETS"] = os.path.join(tmp, "nonexistent_presets_u11.json")
+        ext_api.HERE = empty_here
+        ext_api.CFG.update({"ai_url": mbase, "ai_protocol": "openai", "model": "oai-alpha", "ai_api_key": "test-key-123"})
+        ext_api._MODELS_LIST_CACHE["data"] = None
+        ext_api._MODELS_LIST_CACHE["ts"] = 0.0
+        st_u11, ov_u11 = run_get(ext_api, "/api/ext/models", {"refresh": ["1"]})
+        g_u11 = ov_u11.get("groups") or []
+        loaded_default = ext_api._load_model_presets()
+        check("U11 no implicit local Ollama models without explicit preset",
+              st_u11 == 200 and len(g_u11) == 1 and g_u11[0].get("is_current") is True
+              and all("11434" not in str(g.get("ai_url")) for g in g_u11)
+              and not any(p.get("id") == "local-ollama" for p in loaded_default),
+              {"group_urls": [g.get("ai_url") for g in g_u11], "loaded_preset_ids": [p.get("id") for p in loaded_default]})
+
+        # U11b: explicit opt-in auto_local_ollama:true restores local-ollama preset when presets list empty
+        opt_file = os.path.join(tmp, "opt_local_u11.json")
+        with open(opt_file, "w", encoding="utf-8") as fh:
+            json.dump({"auto_local_ollama": True, "presets": []}, fh)
+        os.environ["BP_MODEL_PRESETS"] = opt_file
+        ids_opt = [p.get("id") for p in ext_api._load_model_presets()]
+        check("U11b explicit auto_local_ollama opt-in works", "local-ollama" in ids_opt, ids_opt)
+
+        # U12: current group label reflects matched preset label instead of generic '自定义接口'
+        with open(presets_file, "w", encoding="utf-8") as fh:
+            json.dump([{"id": "preset-main-u12", "label": "My Main Inference", "ai_url": mbase, "ai_protocol": "openai", "ai_api_key": "test-key-123"}], fh, ensure_ascii=False)
+        os.environ["BP_MODEL_PRESETS"] = presets_file
+        ext_api._MODELS_LIST_CACHE["data"] = None
+        ext_api._MODELS_LIST_CACHE["ts"] = 0.0
+        st_u12, ov_u12 = run_get(ext_api, "/api/ext/models", {"refresh": ["1"]})
+        g0 = (ov_u12.get("groups") or [{}])[0]
+        check("U12 current group label uses matched preset label",
+              st_u12 == 200 and g0.get("label") == "当前接口 · My Main Inference" and g0.get("matched_preset_id") == "preset-main-u12" and g0.get("preset_id") is None,
+              {"label": g0.get("label"), "matched_preset_id": g0.get("matched_preset_id"), "preset_id": g0.get("preset_id")})
+
+        ext_api.HERE = orig_here
+        os.environ["BP_MODEL_PRESETS"] = str(presets_file)
+
     finally:
         os.environ.clear()
         os.environ.update(saved_env)
@@ -505,7 +545,7 @@ def main():
     static_contract_tests()
     unit_and_inprocess_tests()
     http_subprocess_tests()
-    print("\nALL v0.37.5 MODEL SWITCH TESTS PASS (%d checks, %.1fs)" % (PASS_N, time.time() - t0), flush=True)
+    print("\nALL v0.37.6 MODEL SWITCH TESTS PASS (%d checks, %.1fs)" % (PASS_N, time.time() - t0), flush=True)
 
 
 if __name__ == "__main__":
