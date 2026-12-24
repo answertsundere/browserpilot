@@ -311,17 +311,21 @@
 
   async function spinUntil(durationMs, checkFn) {
     const end = Date.now() + Math.max(0, durationMs);
+    if (!checkFn) {
+      // Plain delay path must actually wait durationMs (previously exited after one MessageChannel microtask tick).
+      const remain = end - Date.now();
+      if (remain > 0) await new Promise(r => setTimeout(r, remain));
+      await yieldMacro();
+      return true;
+    }
     let lastSig = null, lastChange = Date.now();
     while (Date.now() <= end) {
-      if (checkFn) {
-        const sig = checkFn();
-        if (sig !== lastSig) { lastSig = sig; lastChange = Date.now(); }
-      }
+      const sig = checkFn();
+      if (sig !== lastSig) { lastSig = sig; lastChange = Date.now(); }
       await yieldMacro();
-      if (!checkFn) break;
       if (Date.now() - lastChange >= durationMs) return true;
     }
-    return checkFn ? false : true;
+    return false;
   }
 
   function threadSig(bubbles, spec) {
@@ -329,7 +333,7 @@
     const start = Math.max(0, bubbles.length - 40);
     for (let i = start; i < bubbles.length; i++) {
       const b = bubbles[i];
-      s += (b.getAttribute("data-id") || "") + ":" + (b.innerText || b.textContent || "").length + ":" +
+      s += (b.getAttribute("data-id") || b.getAttribute("data-key") || "") + ":" + (b.innerText || b.textContent || "").length + ":" +
            String(b.textContent || "").slice(-40) + "|";
     }
     return s;
@@ -370,7 +374,11 @@
     const items = qsa(doc, spec.list.item);
     for (const el of items) {
       const cls = el.className || "";
-      if ((typeof cls === "string" && /(?:^|\s)(?:active|selected|is-active|is-selected)(?:\s|$)/.test(cls)) || el.getAttribute("aria-selected") === "true") {
+      const acCfg = spec.list && spec.list.activeClass;
+      const acTokens = Array.isArray(acCfg) ? acCfg.filter(Boolean).map(String) : (acCfg ? String(acCfg).split(/\s+/).filter(Boolean) : []);
+      let activeMatch = (typeof cls === "string" && /(?:^|\s)(?:active|selected|is-active|is-selected)(?:\s|$)/.test(cls));
+      for (const tk of acTokens) { if (typeof cls === "string" && cls.split(/\s+/).indexOf(tk) >= 0) { activeMatch = true; break; } }
+      if (activeMatch || el.getAttribute("aria-selected") === "true") {
         const pk = peerKeyOf(el, spec);
         if (pk) return pk;
       }
@@ -470,7 +478,7 @@
     await spinUntil(stableMs, () => {
       const items = qsa(box && box.ownerDocument, spec.list.item);
       let s = items.length + ":" + (box ? Math.round(box.scrollTop) : 0) + ":";
-      for (let i = 0; i < items.length; i++) s += (items[i].getAttribute("data-peer") || items[i].id || "") + ",";
+      for (let i = 0; i < items.length; i++) s += (items[i].getAttribute("data-peer") || items[i].getAttribute("data-key") || items[i].id || "") + ",";
       return s;
     });
     return { moved: Math.abs((box ? box.scrollTop : 0) - prevTop) > 1, scrollTop: box ? box.scrollTop : 0, prevTop };
@@ -485,10 +493,21 @@
     const doc = rd.doc;
     const limit = Number(payload.limit) > 0 ? Math.min(1000, Number(payload.limit)) : 50;
     const search = String(payload.search || "").trim();
+    const scList = (spec.list && spec.list.search) || {};
+    let listSearchInput = null, listOrigQ = null;
     const sLower = search.toLowerCase();
     const box = scrollContainerOf(doc, spec);
     const origTop = box ? box.scrollTop : 0;
-    const maxPages = Math.min(200, Math.max(1, Number((spec.list.scroll && spec.list.scroll.maxPages) || 20)));
+    if (search && scList.selector) {
+      listSearchInput = qs(doc, scList.selector);
+      if (listSearchInput) {
+        listOrigQ = String(listSearchInput.value == null ? "" : listSearchInput.value);
+        setSearchInputValue(listSearchInput, search);
+        const lWait = Number(scList.settleMs) > 0 ? Math.min(800, Number(scList.settleMs)) : 240;
+        await spinUntil(lWait, null);
+      }
+    }
+    const maxPages = Math.min(200, Math.max(1, (listSearchInput ? 1 : Number((spec.list.scroll && spec.list.scroll.maxPages) || 20))));
     const order = [], byKey = new Map();
     let pages = 0, noNewStreak = 0, stuck = false, stoppedBy = "bottom";
 
@@ -544,18 +563,95 @@
       return out;
     } finally {
       try { if (box) box.scrollTop = origTop; } catch (_) {}
+      if (listSearchInput && listOrigQ !== null) { try { setSearchInputValue(listSearchInput, listOrigQ); } catch (_) {} }
     }
+  }
+
+  // Optional spec.list.search: find peers via the page's own conversation search box when a huge live
+  // virtualized list re-orders faster than blind pixel-step scrolling can scan it (default: disabled).
+  // keySegment {separator, index} extracts a canonical query/id segment from peer_key for typing & matching.
+  function peerSearchQueryOf(peerKey, spec) {
+    const sc = (spec.list && spec.list.search) || {};
+    const seg = sc.keySegment;
+    if (seg && seg.separator !== undefined && seg.separator !== null && Number(seg.index) >= 0) {
+      const parts = String(peerKey || "").split(String(seg.separator));
+      const idx = Number(seg.index);
+      if (idx < parts.length && parts[idx]) return parts[idx];
+    }
+    return String(peerKey || "");
+  }
+  function peerKeyEq(a, b, spec) {
+    const sa = String(a || ""), sb = String(b || "");
+    if (sa === sb) return true;
+    const sc = (spec.list && spec.list.search) || {};
+    const seg = sc.keySegment;
+    if (sc.matchBySegment && seg && seg.separator !== undefined && seg.separator !== null && sa && sb) {
+      return peerSearchQueryOf(sa, spec) === peerSearchQueryOf(sb, spec);
+    }
+    return false;
+  }
+  function setSearchInputValue(el, val) {
+    if (!el) return false;
+    try {
+      const win = el.ownerDocument.defaultView || window;
+      const proto = el.tagName === "TEXTAREA" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+      const d = proto && Object.getOwnPropertyDescriptor(proto, "value");
+      if (d && d.set) d.set.call(el, val); else el.value = val;
+      el.dispatchEvent(new win.Event("input", { bubbles: true }));
+      el.dispatchEvent(new win.Event("change", { bubbles: true }));
+      return true;
+    } catch (_) { try { el.value = val; } catch (__) {} return false; }
   }
 
   async function findPeerEl(doc, spec, peerKey, timeoutMs) {
     const findNow = () => {
-      for (const el of qsa(doc, spec.list.item)) {
+      const items = qsa(doc, spec.list.item);
+      for (const el of items) {
         if (peerKeyOf(el, spec) === peerKey) return el;
+      }
+      const sc0 = (spec.list && spec.list.search) || {};
+      if (sc0.matchBySegment && sc0.keySegment) {
+        for (const el of items) {
+          if (peerKeyEq(peerKeyOf(el, spec), peerKey, spec)) return el;
+        }
       }
       return null;
     };
     let el = findNow();
     if (el) return el;
+    const sc = (spec.list && spec.list.search) || {};
+    let searchUsed = false;
+    let origQ = null, inEl = null;
+    if (sc.selector) {
+      try { inEl = qs(doc, sc.selector); } catch (_) { inEl = null; }
+      if (inEl) {
+        origQ = String(inEl.value == null ? "" : inEl.value);
+        if (setSearchInputValue(inEl, peerSearchQueryOf(peerKey, spec))) {
+          searchUsed = true;
+          const qTimeout = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : 5000, 8000);
+          const qEnd = Date.now() + Math.max(300, qTimeout);
+          const waitMs = Number(sc.settleMs) > 0 ? Math.min(500, Number(sc.settleMs)) : 200;
+          while (Date.now() < qEnd) {
+            await spinUntil(Math.min(waitMs, 120), null);
+            el = findNow();
+            if (el) break;
+          }
+        }
+      }
+    }
+    if (el) {
+      // Keep filter applied by default so the target row remains mounted in virtualized DOM
+      // for currentPeerKey / imRead / imSend peer verification (spec.list.search.clearAfter=true overrides).
+      if (sc.clearAfter === true && inEl && origQ !== null) {
+        // Defer restoring filter text until AFTER imOpen finishes clicking the target row (avoid detaching el early).
+        try { inEl.dataset.bpPendingRestore = origQ; } catch (_) {}
+      }
+      return el;
+    }
+    if (searchUsed && inEl && origQ !== null) {
+      setSearchInputValue(inEl, origQ);
+      await spinUntil(140, null);
+    }
     const box = scrollContainerOf(doc, spec);
     const origTop = box ? box.scrollTop : 0;
     const maxPages = Math.min(200, Math.max(1, Number((spec.list.scroll && spec.list.scroll.maxPages) || 20)));
@@ -610,7 +706,7 @@
       const sig = threadSig(bList, spec);
       if (sig !== lastSig) { lastSig = sig; lastChange = Date.now(); }
       const curPeer = currentPeerKey(doc, spec);
-      const curPeerOk = (!peerKey || curPeer === peerKey);
+      const curPeerOk = (!peerKey || peerKeyEq(curPeer, peerKey, spec));
       // 切会话后空列表常是「清空旧会话、尚未渲染新会话」的中间态：只有非空签名变化才用 stableMs 判稳，空/未变化须更长静默窗口
       const nonEmptyChanged = (bList.length > 0 && sig !== origSig);
       const needQuietMs = nonEmptyChanged ? stableMs : Math.max(stableMs * 4, 3000);
@@ -631,6 +727,15 @@
     root.__yhIM_STATE.opened[spec.id] = peerKey;
     const readyMs = Date.now() - t0;
     const activeRestored = restoreFocus(doc, prevActive);
+    try {
+      const scEnd = (spec.list && spec.list.search) || {};
+      const pendingQ = scEnd.selector ? qs(doc, scEnd.selector) : null;
+      if (pendingQ && pendingQ.dataset && pendingQ.dataset.bpPendingRestore !== undefined) {
+        const origRestore = pendingQ.dataset.bpPendingRestore;
+        delete pendingQ.dataset.bpPendingRestore;
+        setSearchInputValue(pendingQ, origRestore);
+      }
+    } catch (_) {}
     return { ok: true, peer_key: peerKey, thread_ready_ms: readyMs, bubble_count: bubbles.length, active_restored: activeRestored };
   }
 
@@ -644,7 +749,7 @@
     const rd = resolveDoc(spec, payload);
     if (rd.doc) {
       const activePeer = currentPeerKey(rd.doc, spec);
-      if (activePeer !== peerKey || (root.__yhIM_STATE && root.__yhIM_STATE.opened && root.__yhIM_STATE.opened[spec.id] !== peerKey)) {
+      if (!peerKeyEq(activePeer, peerKey, spec) || (root.__yhIM_STATE && root.__yhIM_STATE.opened && !peerKeyEq(root.__yhIM_STATE.opened[spec.id], peerKey, spec))) {
         const o = await imOpen({ spec, peer_key: peerKey, frame_id: payload.frame_id, timeout_ms: payload.timeout_ms });
         if (!o.ok) return o;
       }
@@ -789,7 +894,7 @@
 
       const doc2 = resolveDoc(spec, payload).doc || doc;
       const activePeer = currentPeerKey(doc2, spec);
-      if (activePeer && activePeer !== peerKey) {
+      if (activePeer && !peerKeyEq(activePeer, peerKey, spec)) {
         return { ok: false, error: "E_PEER_MISMATCH", code: "E_PEER_MISMATCH", retryable: false, active_peer: activePeer, peer_key: peerKey };
       }
 

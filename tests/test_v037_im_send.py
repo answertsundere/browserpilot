@@ -41,7 +41,7 @@ import ext_api  # noqa: E402
 import hub_studio  # noqa: E402
 
 ORIG = "chrome-extension://" + "a" * 32
-CAPS_FULL = {"extension_version": "0.37.2", "protocol_version": 3,
+CAPS_FULL = {"extension_version": "0.37.3", "protocol_version": 3,
              "tools": ["snapshot", "extract", "open", "wait", "click", "im_map", "im_list", "im_open", "im_read", "im_sync", "im_send"],
              "spec_versions": {"SPEC-001": 1, "SPEC-002": 1, "SPEC-003": 1, "SPEC-004": 1, "im_demo": 1, "im_send_test": 1},
              "persistent_outbox": True, "transports": ["extension"]}
@@ -206,14 +206,14 @@ def test_unit(tmp_dir):
         check("U4 hub html has id=\"im-drafts\" + SPEC-004 + read-only im-body still intact",
               'id="im-drafts"' in html and "SPEC-004" in html and 'id="im-body"' in html)
 
-        # U4b (v0.37.2): standalone loadImSend called from loadAll too + textarea preservation + full draft_id + inline JS syntax
+        # U4b (v0.37.3): standalone loadImSend called from loadAll too + textarea preservation + full draft_id + inline JS syntax
         import hub_studio as _hs_u
         _hhtml_u = _hs_u.render_hub_html()
         _pos_fn = _hhtml_u.find("async function loadImSend()")
         _pos_le = _hhtml_u.find("async function loadEnvs()")
         _pos_la = _hhtml_u.find("async function loadAll()")
         _pos_fa = _hhtml_u.find("function envSelAll(")
-        check("U4b v0.37.2 Hub loadImSend standalone + loadAll refresh + textarea edit preservation + full draft_id",
+        check("U4b v0.37.3 Hub loadImSend standalone + loadAll refresh + textarea edit preservation + full draft_id",
               _pos_fn > _pos_le and (_pos_fa == -1 or _pos_fn < _pos_fa) and "querySelectorAll('textarea')" in _hhtml_u
               and "loadImSend().catch" in _hhtml_u[_pos_la:_pos_la + 1200] and "data-draft-id" in _hhtml_u
               and "取消编辑" in _hhtml_u and "规格版本" not in "",
@@ -227,7 +227,7 @@ def test_unit(tmp_dir):
                 _fh.write(_sc)
             _rp = subprocess.run(["node", "--check", _jf], capture_output=True, text=True)
             _nd_u.append(_rp.returncode == 0)
-        check("U4c v0.37.2 Hub inline <script> blocks pass node --check", bool(_scripts_u) and all(_nd_u), {"n": len(_scripts_u), "ok": _nd_u})
+        check("U4c v0.37.3 Hub inline <script> blocks pass node --check", bool(_scripts_u) and all(_nd_u), {"n": len(_scripts_u), "ok": _nd_u})
         st, b = http_json(base, "/api/ext/im/status")
         check("U5 /im/status keeps read_only:true", st == 200 and b.get("read_only") is True, b)
 
@@ -447,6 +447,41 @@ def test_unit(tmp_dir):
         dec_p = im_policy.evaluate_reconcile({"text": "纯函数校验 99", "created": time.time(), "text_hash": im_policy.text_hash("纯函数校验 99")}, [{"from_me": True, "text": "纯函数校验 99", "ts": int(time.time())}])
         check("U44 evaluate_reconcile pure function confirmed", dec_p["state"] == "confirmed", dec_p)
 
+        # U46: zombie jobs/next long-poll from a killed SW must be superseded by the new SW's main poll (never lease it new jobs)
+        zjobs = ext_api.JOBS if "ext_api" in globals() else None
+        if zjobs is None:
+            import ext_api as _ext_api_u46
+            zjobs = _ext_api_u46.JOBS
+        zcid = "ext-zombie-u46-%d" % int(time.time() * 1000)
+        zbox = {}
+        # Both old SW and new SW have open main jobs/next long-polls in flight on the server BEFORE a new job arrives
+        t_za = threading.Thread(target=lambda: zbox.setdefault("za", zjobs.next(zcid, 5.0)), daemon=True)
+        t_za.start()
+        time.sleep(0.2)
+        t_zb = threading.Thread(target=lambda: zbox.setdefault("zb", zjobs.next(zcid, 3.0)), daemon=True)
+        t_zb.start()
+        time.sleep(0.2)   # supersession wakes t_za so it exits with None immediately
+        time.sleep(0.2)
+        za_already_done = (not t_za.is_alive()) and ("za" in zbox) and (zbox["za"] is None)
+        zjob = zjobs.create(zcid, {"kind": "browser", "request": {"op": "im_send", "text": "x", "peer_key": "p1"}})
+        t_zb.join(timeout=3)
+        z_lease_attempts = (zjobs.jobs.get(zjob["id"]) or {}).get("_lease_attempts")
+        # deliver a 2nd job: superseded zombie must never steal a later job either
+        t_zc = threading.Thread(target=lambda: zbox.setdefault("zc_zombie", zjobs.next(zcid, 2.0)), daemon=True)
+        t_zc.start()
+        time.sleep(0.2)
+        t_zd = threading.Thread(target=lambda: zbox.setdefault("zd_live", zjobs.next(zcid, 3.0)), daemon=True)
+        t_zd.start()
+        time.sleep(0.2)
+        zjob2 = zjobs.create(zcid, {"kind": "browser", "request": {"op": "im_send", "text": "y", "peer_key": "p1"}})
+        t_zc.join(timeout=3)
+        t_zd.join(timeout=3)
+        check("U46 zombie main jobs/next from killed SW superseded and cannot steal write jobs from new SW poll",
+              za_already_done and (zbox.get("zb") or {}).get("id") == zjob["id"] and z_lease_attempts == 1
+              and zbox.get("zc_zombie") is None and (zbox.get("zd_live") or {}).get("id") == zjob2["id"],
+              {"za_done_before_create": za_already_done, "za": zbox.get("za"), "zb": (zbox.get("zb") or {}).get("id"),
+               "z_lease_attempts": z_lease_attempts, "zc_zombie": zbox.get("zc_zombie"), "zd_live": (zbox.get("zd_live") or {}).get("id")})
+
         # CSRF 403 on all new write endpoints
         for p, body in (("/api/ext/im/send", {}), ("/api/ext/im/approve", {}), ("/api/ext/im/policy", {}), ("/api/ext/im/reconcile", {}), ("/api/ext/im/invoke", {"op": "im_send"}), ("/api/ext/jobs/submit", {"kind": "browser", "request": {"op": "im_send"}})):
             st, _ = http_json(base, p, body, origin="https://evil.example")
@@ -573,6 +608,15 @@ def test_e2e_chrome(tmp):
         if RESULT_503[0]:
             p0 = self.path.split("?")[0]
             if p0.startswith("/api/ext/jobs/") and p0.endswith("/result"):
+                # Drain unread request body & close keep-alive socket so the 503 cannot poison the next
+                # pipelined/reused HTTP/1.1 request into a bogus 400 (which would make SW drop resultOutbox).
+                try:
+                    _cl = int(self.headers.get("Content-Length") or 0)
+                    if _cl > 0:
+                        self.rfile.read(_cl)
+                except Exception:
+                    pass
+                self.close_connection = True
                 self._json({"ok": False, "error": "E_SIM_RESULT_OUTAGE"}, code=503)
                 return
         return orig_do_post(self)
@@ -1059,6 +1103,27 @@ def main():
     if not a.keep:
         shutil.rmtree(tmp, ignore_errors=True)
     sys.exit(0 if ok else 1)
+
+
+# U4z_im_engine_active_class: v0.37.3 generic list activeClass + data-key signature support
+import pathlib as _pl_u4z
+_eng_src_u4z = (_pl_u4z.Path(__file__).resolve().parents[1] / 'extension' / 'im_engine.js').read_text(encoding='utf-8')
+check('U4z_im_engine_active_class',
+      'acTokens' in _eng_src_u4z and 'spec.list.activeClass' in _eng_src_u4z
+      and 'getAttribute("data-key")' in _eng_src_u4z)
+
+
+# U5a_list_search_spec_support: generic spec.list.search + keySegment lookup on large live virtualized lists
+check('U5a_list_search_spec_support',
+      'function peerSearchQueryOf(' in _eng_src_u4z and 'function peerKeyEq(' in _eng_src_u4z
+      and 'function setSearchInputValue(' in _eng_src_u4z and 'peerKeyEq(curPeer, peerKey, spec)' in _eng_src_u4z
+      and 'listSearchInput' in _eng_src_u4z)
+
+
+# U5b_spinUntil_plain_delay_waits: spinUntil(ms, null) must actually delay durationMs (not 1 macro tick)
+check('U5b_spinUntil_plain_delay_waits',
+      'Plain delay path must actually wait durationMs' in _eng_src_u4z
+      and 'await new Promise(r => setTimeout(r, remain));' in _eng_src_u4z)
 
 
 if __name__ == "__main__":

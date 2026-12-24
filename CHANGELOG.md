@@ -2,6 +2,12 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.37.3 — IM engine custom active class & data-key signatures (remote spec ready)
+
+- `im_engine.js`: `spec.list.activeClass` lets a remote IM spec declare a custom active conversation class (e.g. `on`) in addition to `active`/`selected`/`is-active`/`is-selected`/`aria-selected`, so `currentPeerKey` resolves the active conversation straight from DOM.
+- `im_engine.js`: list scroll-settle and thread-change signatures also include `data-key` (in addition to `data-peer`/`data-id`), supporting virtualized IM lists keyed by `data-key`.
+- Internal deployments can push site-specific IM specs (such as a 千牛 AI 副驾 workbench spec) via `POST /api/ext/im/specs` (HMAC-signed, `min_extension` gated) and pull them via `_imPullRemoteSpecs()` without rebuilding the open package (built-in packages remain leak-audit clean).
+
 ## v0.37.2 — Hub Draft Approval UX, Read-only Lease Recovery & Real-Browser Verification
 
 - **Hub draft approval card hardening (`server/hub_studio.py`)**:

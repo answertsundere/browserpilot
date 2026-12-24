@@ -771,7 +771,7 @@ h1{{margin:0;font-family:Georgia,"Songti SC","Microsoft YaHei",serif;font-size:2
       </table></div>
     </div>
     <div class="card" id="im-send-card" style="padding:14px;margin-bottom:14px">
-      <b style="font-size:14px">✉️ IM 发送审批与策略（M4 · SPEC-004，v0.37.2）<span id="im-draft-count" class="sub" style="margin-left:6px"></span></b>
+      <b style="font-size:14px">✉️ IM 发送审批与策略（M4 · SPEC-004，v0.37.3）<span id="im-draft-count" class="sub" style="margin-left:6px"></span></b>
       <div class="sub" style="margin-top:2px">默认策略为 approve（草稿待人工审批后才发送）；policy=off 一律拒绝；数字接地/黑名单/限速/突发合并与未知结果对账由中心策略引擎把关。</div>
       <div id="im-drafts" style="font-size:12px;margin-top:8px">暂无待审草稿</div>
     </div>
@@ -879,7 +879,7 @@ async function loadEnvs(){{
   }} catch(_){{}}
   loadImSend().catch(()=>{{}});
 }}
-// v0.37.0 SPEC-004 / v0.37.2 UX fix: standalone loadImSend, called by both loadEnvs and loadAll so drafts stay fresh on every tab.
+// v0.37.0 SPEC-004 / v0.37.3 UX fix: standalone loadImSend, called by both loadEnvs and loadAll so drafts stay fresh on every tab.
 // Never wipe an in-progress textarea on the 10s auto-refresh; render full 16-char draft_id and add a cancel-edit button.
 async function loadImSend(){{
   try {{

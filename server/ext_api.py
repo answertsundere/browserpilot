@@ -31,7 +31,7 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.37.2"
+VERSION = "0.37.3"
 CFG_FILE = os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",
@@ -125,6 +125,7 @@ class _Jobs:
         self.jobs = {}       # id -> dict(request, event, result, created, client_id, status)
         self.queue = []      # 待领取 id
         self._dedupe = {}    # v0.33.0: dedupe_key -> jid（进程内快路径；跨重启以 runtime.db.idempotency 账本为准）
+        self._poll_seq = {}  # v0.37.3: client_id -> 最新主长轮询序号（淘汰旧 SW 遗留/未关闭 TCP 连接上的僵尸 jobs/next，防止抢走新任务）
 
     def create(self, client_id, job, dedupe=None):
         return self.create_ex(client_id, job, dedupe=dedupe)[0]
@@ -263,8 +264,18 @@ class _Jobs:
     def next(self, client_id, wait, env_id=""):
         deadline = time.time() + max(0.0, min(float(wait or 0), 25.0))
         with self.lock:
+            seq = 0
+            if client_id:
+                seq = int(self._poll_seq.get(client_id) or 0) + 1
+                self._poll_seq[client_id] = seq
+                self.lock.notify_all()   # 唤醒同 client_id 旧长轮询，使其立即退出而不参与抢任务
             while True:
-                # v0.37.2 只读任务租约回收（防 jobs/next 响应在 SW 配置切换 abort 或网络抖动中丢失后，服务端任务永远卡在 delivered）：
+                # v0.37.3：同一 client_id 只认最新一个主长轮询。SW 被杀死重启（如 MV3 空闲回收或 kill_sw）时，
+                # Chrome 网络层可能仍保留旧 keep-alive 连接并让旧 jobs/next 在服务端阻塞在 self.lock.wait 中；
+                # 若不淘汰，旧轮询醒来会把新任务 lease 给已死的 SW（TCP 写成功但无人执行，写任务卡到超时 unknown）。
+                if seq and self._poll_seq.get(client_id) != seq:
+                    return None
+                # v0.37.3 只读任务租约回收（防 jobs/next 响应在 SW 配置切换 abort 或网络抖动中丢失后，服务端任务永远卡在 delivered）：
                 # 只对非写 op 生效（is_write_op(op)==False，零业务写副作用）；im_send 等写任务绝不自动重投。
                 # 条件：同 client_id、status=="delivered"、未请求取消、重投次数 <2、距上次派发 >= 6.0s（SW 收到任务正常执行上报远小于 6s）。
                 now_t = time.time()

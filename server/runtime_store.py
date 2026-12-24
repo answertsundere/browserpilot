@@ -407,7 +407,7 @@ def note_job(env_id):
         c.execute("UPDATE envs SET op_count=op_count+1, last_seen=? WHERE env_id=?", (time.time(), env_id))
 
 
-_CONTROLS = {}          # env_id -> {"cancels": [job_id...], "hints": [...]}  (in-memory, drained by jobs/next)
+_CONTROLS = {}          # env_id -> {"cancels": {jid: expire_ts}, "hints": [...]}  (cancels non-destructive 30s TTL)
 
 
 _CONTROL_HOOKS = []
@@ -427,21 +427,37 @@ def _fire_control_hooks():
             pass
 
 
+def _prune_cancels_locked(slot, now=None):
+    now = time.time() if now is None else now
+    c = slot.get("cancels")
+    if isinstance(c, list):  # migrate legacy list
+        slot["cancels"] = {str(j): now + 30.0 for j in c[-200:] if j}
+        c = slot["cancels"]
+    if isinstance(c, dict):
+        for k in [k for k, exp in list(c.items()) if float(exp or 0) <= now]:
+            c.pop(k, None)
+        while len(c) > 200:
+            c.pop(next(iter(c)), None)
+
+
 def has_controls(env_id):
+    """Only hints force an immediate main jobs/next wake-up; cancels are delivered by fast ctrl_only polls + ride along."""
     if not env_id:
         return False
     with _LOCK:
         slot = _CONTROLS.get(env_id)
-        return bool(slot and (slot["cancels"] or slot["hints"]))
+        if not slot:
+            return False
+        return bool(slot.get("hints"))
 
 
 def queue_cancel(env_id, jid):
-    if not env_id:
+    if not env_id or not str(jid or ""):
         return 0
     with _LOCK:
-        slot = _CONTROLS.setdefault(env_id, {"cancels": [], "hints": []})
-        if jid not in slot["cancels"]:
-            slot["cancels"].append(jid)
+        slot = _CONTROLS.setdefault(env_id, {"cancels": {}, "hints": []})
+        _prune_cancels_locked(slot)
+        slot["cancels"][str(jid)] = time.time() + 30.0
         n = len(slot["cancels"])
     _fire_control_hooks()
     return n
@@ -451,21 +467,32 @@ def queue_hint(env_id, hint):
     if not env_id:
         return
     with _LOCK:
-        _CONTROLS.setdefault(env_id, {"cancels": [], "hints": []})["hints"].append(hint)
+        _CONTROLS.setdefault(env_id, {"cancels": {}, "hints": []})["hints"].append(hint)
     _fire_control_hooks()
 
 
 def pop_controls(env_id):
-    """Drain queued control items for one env. Called on every successful jobs/next poll of a registered env."""
+    """Read queued control items for one env without losing cancels on client-side HTTP abort.
+
+    Cancels are idempotent per job_id and remain in _CONTROLS for 30s TTL (non-destructive), so even if
+    wfile.write() aborts after read (SW _relayAbort / closed fetch), subsequent polls still receive them.
+    hints (watch_set) remain one-shot drained and trigger has_controls long-poll wake-up.
+    """
     with _LOCK:
-        slot = _CONTROLS.pop(env_id, None)
-    if not slot:
-        return {}
+        slot = _CONTROLS.get(env_id)
+        if not slot:
+            return {}
+        _prune_cancels_locked(slot)
+        cancels = list((slot.get("cancels") or {}).keys())
+        hints = slot.get("hints") or []
+        slot["hints"] = []
+        if not cancels and not hints:
+            _CONTROLS.pop(env_id, None)
     out = {}
-    if slot["cancels"]:
-        out["cancels"] = [{"id": j} for j in slot["cancels"]]
-    if slot["hints"]:
-        out["watch_set"] = slot["hints"]
+    if cancels:
+        out["cancels"] = [{"id": j} for j in cancels]
+    if hints:
+        out["watch_set"] = hints
     return out
 
 

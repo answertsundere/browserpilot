@@ -59,18 +59,39 @@ class Handler(BaseHTTPRequestHandler):
             pass
         return False
 
+    def _drain_and_close(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if 0 < length <= 16 * 1024 * 1024:
+                remain = length
+                while remain > 0:
+                    chunk = self.rfile.read(min(remain, 65536))
+                    if not chunk:
+                        break
+                    remain -= len(chunk)
+        except Exception:
+            pass
+        self.close_connection = True
+
     def _json(self, data, code=200):
         body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
-        self.send_response(code)
-        self._cors()
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self._cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+            self.close_connection = True
         return True
 
     def do_OPTIONS(self):
         if not ext_api.origin_allowed(self):
+            self._drain_and_close()
             return self._json({"ok": False, "error": "origin_not_allowed"}, code=403)
         self.send_response(204)
         self._cors()
@@ -79,8 +100,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not ext_api.origin_allowed(self):
+            self._drain_and_close()
             return self._json({"ok": False, "error": "origin_not_allowed"}, code=403)
         if not self._auth_ok():
+            self._drain_and_close()
             return self._json({"ok": False, "error": "unauthorized"}, code=401)
         parsed = urllib.parse.urlsplit(self.path)
         p = parsed.path
@@ -94,8 +117,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not ext_api.origin_allowed(self):
+            self._drain_and_close()
             return self._json({"ok": False, "error": "origin_not_allowed"}, code=403)
         if not self._auth_ok():
+            self._drain_and_close()
             return self._json({"ok": False, "error": "unauthorized"}, code=401)
         parsed = urllib.parse.urlsplit(self.path)
         p = parsed.path
