@@ -2,8 +2,8 @@
 "use strict";
 (() => {
   const $ = (s) => document.querySelector(s);
-  const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765" };
-  const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "BrowserPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:18765", modes: {}, idleText: {} };
+  const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "ReplayPilot", defaultDash: "http://127.0.0.1:18765" };
+  const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "ReplayPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:18765", modes: {}, idleText: {} };
   const MODES = PROFILE.modes || {};
   const IDLE_TEXT = PROFILE.idleText || {};
   const THEME = window.__agentTheme;
@@ -16,7 +16,7 @@
   const lightbox = $("#lightbox"), lbImg = $("#lb-img");
 
   if (PROFILE.brandName) $("#brand-name").textContent = PROFILE.brandName;
-  document.title = PROFILE.brandFull || PROFILE.brandName || "BrowserPilot";
+  document.title = PROFILE.brandFull || PROFILE.brandName || "ReplayPilot";
 
   let DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "" };
   let cfg = Object.assign({}, DEF);

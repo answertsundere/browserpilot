@@ -253,7 +253,7 @@ try:
                 sp.on("pageerror", lambda e: errs.append(str(e)))
                 sp.goto("chrome-extension://%s/sidepanel.html" % ext_id)
                 sp.wait_for_selector(".welcome .ex", timeout=8000)
-                assert sp.locator("#brand-name").inner_text() == "BrowserPilot"
+                assert sp.locator("#brand-name").inner_text() == "ReplayPilot"
                 assert sp.locator("#mode-label").inner_text() == "智能浏览"
                 sp.locator("#mode-trigger").click()
                 vis = sp.locator("#mode-menu .mode:not([hidden])").all()

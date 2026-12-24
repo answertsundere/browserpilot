@@ -1,13 +1,13 @@
 "use strict";
 (() => {
   const $ = (s) => document.querySelector(s);
-  const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false };
-  const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "BrowserPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:18765" };
+  const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "ReplayPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false };
+  const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "ReplayPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:18765" };
   const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "", inputBackend: "auto", stealthDomainsExtra: "", hardCooldownMin: 20, quotaPerMin: 180, cdpIdleSec: 25, sycmExtremeStealth: false, flywheelEnabled: true, flywheelAutoProbe: true, flywheelDomains: "", flywheelNodeLabel: "", envLabel: "", envTags: "", envMode: "" };
   const THEME = window.__agentTheme;
 
-  document.title = (PROFILE.brandFull || PROFILE.brandName || "BrowserPilot") + " · 设置";
-  if ($("#opt-brand")) $("#opt-brand").textContent = PROFILE.brandName || "BrowserPilot";
+  document.title = (PROFILE.brandFull || PROFILE.brandName || "ReplayPilot") + " · 设置";
+  if ($("#opt-brand")) $("#opt-brand").textContent = PROFILE.brandName || "ReplayPilot";
   if ($("#dash")) $("#dash").placeholder = DEF.dash;
   const acctPh = PROFILE.accountPlaceholder || RC.accountPlaceholder || { label: "如：管理后台 · 主账号", domains: "app.example.com, login.example.com" };
   if ($("#acct-label")) $("#acct-label").placeholder = acctPh.label || "";

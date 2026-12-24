@@ -4,7 +4,7 @@
 importScripts("runtime_config.js");
 try { importScripts("cdp_input.js", "net_guard.js", "component_flywheel.js", "runtime_agent.js"); } catch (_) {}
 try { importScripts("im_engine.js"); } catch (_) {}   // v0.36.0 SPEC-003 只读 IM 引擎（SW 侧只用 IMShared.sha256Hex；页面侧由 _imBrowserOp 注入）
-const RUNTIME_CFG = self.__RUNTIME_CFG || { edition: "open", brandName: "BrowserPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false, extraScripts: [], aiGroupTitle: "BrowserPilot", pageSpecs: ["baidu_search.json"] };
+const RUNTIME_CFG = self.__RUNTIME_CFG || { edition: "open", brandName: "ReplayPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false, extraScripts: [], aiGroupTitle: "ReplayPilot", pageSpecs: ["baidu_search.json"] };
 if (Array.isArray(RUNTIME_CFG.extraScripts)) {
   for (const _sc of RUNTIME_CFG.extraScripts) {
     try { importScripts(_sc); } catch (_) {}
@@ -198,7 +198,7 @@ function agentTakeoverFx(a) {
       @media(prefers-reduced-motion:reduce){.aura,.cursor,.target,.cursor .halo,.notch.idle .avatar,.notch .avatar,.nbar::after,.ghost{animation:none!important;transition-duration:.01ms!important}.ripple,.scrollarrow{display:none}.notch{transition-duration:.01ms!important}.notch.work .nact{animation:none;color:rgba(255,255,255,.72)}}
     </style><div class="aura"></div><div class="notch"><span class="ear l"></span><span class="ear r"></span><span class="avatar"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5L14.4 9.6L21.5 12L14.4 14.4L12 21.5L9.6 14.4L2.5 12L9.6 9.6L12 2.5Z"/></svg></span><span class="ncopy"><span class="nname"></span><span class="nact"></span></span><button type="button" class="nstop" title="立即停止 AI 操作">停止</button><span class="nbar"></span></div><div class="target"></div><div class="ghost"><div class="gcard"></div></div><div class="cursor"><span class="halo"></span><svg viewBox="0 0 20 23" fill="none" aria-hidden="true"><path d="M1.8 1.5L17.2 10.6C18.1 11.1 17.9 12.5 16.9 12.7L10.3 14.1L7.2 20.1C6.7 21 5.3 20.8 5.1 19.8L1.2 2.6C1 1.7 1.2 1.1 1.8 1.5Z" fill="#0f172a" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/><path d="M4.6 5.2L10.2 9.2L7.4 11.2L4.6 5.2Z" fill="#2dd4bf" opacity=".88"/></svg><span class="pill"></span></div>`;
     const nn = root.querySelector(".nname");
-    if (nn) nn.textContent = a.brandName || "BrowserPilot";
+    if (nn) nn.textContent = a.brandName || "ReplayPilot";
     const nstop = root.querySelector(".nstop");
     if (nstop) {
       nstop.addEventListener("click", (ev) => {
@@ -816,7 +816,7 @@ async function pageFx(tabId, phase, data) {
   } catch (_) {}
   // 0.13.0：工作台开着（fxIdleOn）时把待命态带给 done/error —— 慢加载页面上页面可能还没 complete、
   // 从未收到过 idle 相位（onUpdated 才补挂），s.idle 就会是假，done 停留 1.6s 后灵动岛被隐藏而不是缩回。这里按 SW 侧真实开关兜底。
-  const d = Object.assign({ phase, brandName: RUNTIME_CFG.brandName || "BrowserPilot" }, data || {});
+  const d = Object.assign({ phase, brandName: RUNTIME_CFG.brandName || "ReplayPilot" }, data || {});
   if (phase === "start" || phase === "target" || phase === "click" || phase === "scroll") {
     if (fxActive) fxActiveTabId = tabId;
   }
@@ -881,7 +881,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 
 // AI 打开的标签页进 AI 标签组（一眼看出哪些页是 AI 开的；用户拖拽中会失败，跳过即可）
 // tabGroups 颜色只接受 blue/cyan/green/grey/orange/pink/purple/red/yellow（teal 会被拒绝）
-const AI_GROUP = { title: RUNTIME_CFG.aiGroupTitle || "BrowserPilot", color: "cyan" };
+const AI_GROUP = { title: RUNTIME_CFG.aiGroupTitle || "ReplayPilot", color: "cyan" };
 async function aiGroupTab(tabId, windowId) {
   try {
     const existing = windowId != null ? await chrome.tabGroups.query({ windowId, title: AI_GROUP.title }) : [];
@@ -2331,7 +2331,7 @@ async function _browserOp(op, a) {
       }
     }
     case "sentinel_notify": {
-      const title = String(a.title || "BrowserPilot 哨兵").slice(0, 60);
+      const title = String(a.title || "ReplayPilot 哨兵").slice(0, 60);
       try {
         await chrome.action.setBadgeBackgroundColor({ color: "#dc2626" });
         await chrome.action.setBadgeText({ text: "警" });

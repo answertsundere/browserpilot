@@ -101,7 +101,7 @@ def _groups_overview():
     return []
 
 
-OPEN_SYSTEM_PROMPT = """You are BrowserPilot, a general-purpose AI Browser Copilot living in the user's browser side panel.
+OPEN_SYSTEM_PROMPT = """You are ReplayPilot, a general-purpose AI Browser Copilot living in the user's browser side panel.
 Today: {today}.
 
 Core workflow & rules:
@@ -1848,7 +1848,7 @@ def _add_manual_tip(host, tip):
 
 
 def _hub_html():
-    return hub_studio.render_hub_html(brand_name="BrowserPilot", brand_subtitle="全员进化总控台", default_days=7)
+    return hub_studio.render_hub_html(brand_name="ReplayPilot", brand_subtitle="全员进化总控台", default_days=7)
 
 
 def _patterns():
@@ -3600,8 +3600,8 @@ def _scan_local_release():
 
 
 def _gh_release_fetch_once():
-    gh_url = str(CFG.get("github_release_api") or "https://api.github.com/repos/answertsundere/browserpilot/releases/latest")
-    req = urllib.request.Request(gh_url, headers={"User-Agent": "BrowserPilot-UpdateCheck", "Accept": "application/vnd.github+json"})
+    gh_url = str(CFG.get("github_release_api") or "https://api.github.com/repos/answertsundere/replaypilot/releases/latest")
+    req = urllib.request.Request(gh_url, headers={"User-Agent": "ReplayPilot-UpdateCheck", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=5) as r:
         gj = json.loads(r.read().decode("utf-8", "replace"))
     tag = str(gj.get("tag_name") or "").lstrip("v")

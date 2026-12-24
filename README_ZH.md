@@ -1,34 +1,37 @@
 <div align="center">
 
-# BrowserPilot
+# ReplayPilot  <sub><sup>原 BrowserPilot</sup></sub>
 
 **你自己的 Chrome，你自己的模型。教会一次，0 Token 无限复用。**
 
 跑在 **Chrome 侧边栏**里的本地优先 AI 运营助手：既能像人一样点击（或走原生 CDP 真实输入），也能把跑通的一次流程编译成 **0 模型 Token** 的确定性技能；遇到平台硬风控时，**先替你踩刹车**，而不是把账号点进封禁。
 
-[![Release](https://img.shields.io/github/v/release/answertsundere/browserpilot?style=flat-square&color=2563eb)](https://github.com/answertsundere/browserpilot/releases)
-[![License: MIT](https://img.shields.io/github/license/answertsundere/browserpilot?style=flat-square&color=16a34a)](LICENSE)
-[![CI](https://github.com/answertsundere/browserpilot/actions/workflows/ci.yml/badge.svg)](https://github.com/answertsundere/browserpilot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/answertsundere/replaypilot?style=flat-square&color=2563eb)](https://github.com/answertsundere/replaypilot/releases)
+[![License: MIT](https://img.shields.io/github/license/answertsundere/replaypilot?style=flat-square&color=16a34a)](LICENSE)
+[![CI](https://github.com/answertsundere/replaypilot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/answertsundere/replaypilot/actions/workflows/ci.yml)
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate)
 [![Python stdlib](https://img.shields.io/badge/后端-Python%203.10%2B%20纯标准库-0ea5e9?style=flat-square&logo=python&logoColor=white)](#-两分钟快速开始)
 
-[English](README.md) · **中文文档** · [**⬇ Windows 免装 Python 一键包**](https://github.com/answertsundere/browserpilot/releases/latest) · [快速开始](#-两分钟快速开始) · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/answertsundere/browserpilot/issues)
+[English](README.md) · **[简体中文](README_ZH.md)** · [**⬇ 下载 Windows 一键包 (.zip)**](https://github.com/answertsundere/replaypilot/releases/latest) · [**🧩 获取插件包 (.zip)**](https://github.com/answertsundere/replaypilot/releases/latest) · [两分钟快速开始](#-两分钟快速开始) · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/answertsundere/replaypilot/issues)
 
 <br>
 
-[![BrowserPilot 真实录屏演示](docs/demo/browserpilot-demo.gif)](https://github.com/answertsundere/browserpilot/releases/download/v0.31.0/browserpilot-demo.mp4)
+[![ReplayPilot 真实录屏演示](docs/demo/replaypilot-demo.gif)](https://github.com/answertsundere/replaypilot/releases/latest/download/browserpilot-demo.mp4)
 
-*Chrome 实机录制：① 自然语言搜索并采集分页数据 → ② 一键编译为确定性技能 → ③ **0 Token 回放**（全程 0 次模型调用）→ ④ 硬风控页面触发**瞬时熔断 + 20 分钟站点冷却锁**。[**▶ 观看高清 MP4（24 秒，2.2 MB）**](https://github.com/answertsundere/browserpilot/releases/download/v0.31.0/browserpilot-demo.mp4)*
+*Chrome 实机录制：① 自然语言搜索并采集分页数据 → ② 一键编译为确定性技能 → ③ **0 Token 回放**（全程 0 次模型调用）→ ④ 硬风控页面触发**瞬时熔断 + 20 分钟站点冷却锁**。[**▶ 观看高清 MP4（24 秒，2.2 MB）**](https://github.com/answertsundere/replaypilot/releases/latest/download/browserpilot-demo.mp4)*
 
 </div>
+
+> **改名说明**：本项目原名 **BrowserPilot**，为与同名高星仓库区分更名为 **ReplayPilot**。GitHub 会自动把旧仓库、旧 Release 及更新检查 API 链接跳转到新地址；`v0.37.6` 及更早打包的插件在 Chrome 工具栏里仍可能显示 `BrowserPilot`（源码 `main` 与新版本已更新为 ReplayPilot），功能与自更新跳转完全不受影响。
+
 
 ---
 
 ## 为什么不用普通的「截图点鼠标」Agent？
 
-很多浏览器 Agent 演示视频很炫，真放到你自己的店铺号、后台号上跑，不是被滑块和软封禁追着跑，就是死循环重试把请求配额打爆。BrowserPilot 的设计原点只有一句话：**跑在你真正在乎的账号上**。
+很多浏览器 Agent 演示视频很炫，真放到你自己的店铺号、后台号上跑，不是被滑块和软封禁追着跑，就是死循环重试把请求配额打爆。ReplayPilot 的设计原点只有一句话：**跑在你真正在乎的账号上**。
 
-| 维度 | 云端浏览器 / 纯视觉 Agent | **BrowserPilot** |
+| 维度 | 云端浏览器 / 纯视觉 Agent | **ReplayPilot** |
 |---|---|---|
 | **运行位置与登录态** | 远端容器浏览器——你要么交出 Cookie，要么在别人的服务器上扫码登录 | **你自己的 Chrome 侧边栏**——Cookie、密码、登录态永远留在本机 |
 | **输入拟真度** | 固定 JS `.click()`（0ms 按压、`isTrusted: false`）或脆弱像素坐标 | **双层输入引擎**：L1 拟人 DOM（轨迹移动 + 55–115ms 按压 + 安全区偏心点）/ L2 **CDP 原生输入**（`isTrusted: true`、中文走 `insertText`） |
@@ -39,28 +42,68 @@
 
 ---
 
+## 📸 界面实拍
+
+<table>
+  <tr>
+    <td width="33.33%"><img src="docs/screenshots/09-skill-library.png" alt="确定性技能库：0 Token 回放" width="100%"></td>
+    <td width="33.33%"><img src="docs/screenshots/01-hero-takeover.png" alt="侧边栏接管真实页面作业" width="100%"></td>
+    <td width="33.33%"><img src="docs/screenshots/10-sentinel-monitors.png" alt="事件哨兵 7×24 值守" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>确定性技能库</b>：编译一次，<b>0 Token</b> 反复回放</td>
+    <td align="center"><b>真实侧边栏接管</b>：直接跑在你已登录的 Chrome 里</td>
+    <td align="center"><b>事件哨兵</b>：后台 7×24 巡检，不抢前台焦点</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/02-claude-light.png" alt="暖色浅色主题侧栏" width="100%"></td>
+    <td><img src="docs/screenshots/03-apple-dark.png" alt="深色科技主题侧栏" width="100%"></td>
+    <td><img src="docs/screenshots/06-workflow-record.png" alt="演示录制生成带变量工作流" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>暖色浅色主题</b>：底部三档安全护栏随时切</td>
+    <td align="center"><b>深色主题</b>：顶部模型胶囊一键换模型</td>
+    <td align="center"><b>录制转工作流</b>：自动提取 <code>{{变量}}</code> 参数槽</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/05-safety-confirm.png" alt="敏感操作人工确认门" width="100%"></td>
+    <td width="50%"><img src="docs/screenshots/13-hard-risk-cooldown-card.png" alt="硬风控冷却锁卡片" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>人工确认门</b>：提交、付款等敏感动作先停下来问你</td>
+    <td align="center"><b>硬风控冷却锁</b>：立即熔断 + 20 分钟冷却倒计时，模型无权解锁</td>
+  </tr>
+</table>
+
+---
+
 ## 🚀 两分钟快速开始
 
 只需要两样东西：跑在 `127.0.0.1:18765` 的本地小后端，加上解压加载的 Chrome 扩展。
 
 ### 方式 A：Windows 免装 Python 一键包（推荐给运营和非开发同学）
 
-1. 从 [**v0.32.0 发布页**](https://github.com/answertsundere/browserpilot/releases/tag/v0.32.0) 下载 **`browserpilot-full-0.32.0.zip`**，解压到一个不含特殊权限的目录（比如 `D:\browserpilot`）。
+1. 打开 [**最新版本发布页（Latest）**](https://github.com/answertsundere/replaypilot/releases/latest)（认准绿色 **Latest** 标签，当前为 `v0.37.6`），下载其中的 **`browserpilot-full-<版本号>.zip`**（例如 `browserpilot-full-0.37.6.zip`），解压到普通目录（比如 `D:\replaypilot`）。
 2. 双击 **`start.bat`**：它会启动内置的 `browserpilot-server-windows-x64.exe`（监听 `http://127.0.0.1:18765`）并自动打开本地管理后台 Hub。
 3. 打开 Chrome：
    - 地址栏输入 `chrome://extensions`，打开右上角 **开发者模式**。
    - 点左上角 **加载已解压的扩展程序**，选中刚解压目录里的 **`extension`** 文件夹。
-4. 点 Chrome 右上角工具栏的 **BrowserPilot 图标**（可点图钉固定），在侧边栏直接说话让它干活。
+4. 点 Chrome 右上角工具栏的 **ReplayPilot 图标**（可点图钉固定），在侧边栏直接说话让它干活。
 
-> 压缩包内同时附带 `start.sh`（Linux）与 `start-mac.command`（macOS）脚本。
+> 压缩包内同时附带 `start.sh`（Linux）与 `start-mac.command`（macOS）脚本。若你自己跑 Python 后端，发布页还单独提供 **`browserpilot-extension-<版本号>.zip`**（解压后直接加载）和 **`browserpilot-server-windows-x64.exe`**。
+>
+> 比 `v0.37.6` 更早的历史版本已统一标为 *Pre-release*，方便浏览正式发布记录；历史包仍保留可下载。
 
 ### 方式 B：从源码启动（纯 Python 标准库，零依赖安装）
 
 要求：**Python 3.10+**、**Chrome / Chromium 116+**（Edge、Brave 等 Chromium 系浏览器同样可用）。
 
 ```bash
-git clone https://github.com/answertsundere/browserpilot.git
-cd browserpilot
+git clone https://github.com/answertsundere/replaypilot.git
+cd replaypilot
 
 # OpenAI 兼容接口（OpenAI、DeepSeek、Kimi、通义千问、vLLM、LM Studio 等）
 export OPENAI_BASE_URL=https://api.openai.com/v1
@@ -137,7 +180,7 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 - **双层组件池与可视化管理**：每台电脑本地维护组件池，同时定期或按指令把页面组件上报到中心 `component_pool`（中心组件池 `/api/ext/components/pool`）。打开 `http://127.0.0.1:18765/api/ext/hub` → **「🧩 组件飞轮」** 标签页即可看到：在线电脑节点（点电脑名可改备注名，方便认出是谁的电脑）、组件卡点签名池、配方票数与状态、配方 DSL 详情、验证记录与飞轮事件流（页面每 10 秒自动刷新）。
 
 ### 🖥 运行时控制面与可靠执行内核：多环境一个中心管、后台不抢焦点、任务可取消、断线/重启不丢不重（v0.34.0 新增，v0.35.0 强化）
-当同一个后端挂着多个 Chrome 档案 / 多台电脑时，BrowserPilot 不再把它们当成匿名 `client_id`，而是注册成有名字的**环境**（`env_id` + 稳定 `client_id` + `connection_id` + 单调递增 `generation`）：
+当同一个后端挂着多个 Chrome 档案 / 多台电脑时，ReplayPilot 不再把它们当成匿名 `client_id`，而是注册成有名字的**环境**（`env_id` + 稳定 `client_id` + `connection_id` + 单调递增 `generation`）：
 - **注册与心跳零新增轮询**：`extension/runtime_agent.js` 启动即注册（`POST /api/ext/envs/register`，按 connection 幂等）；现有 `jobs/next` 长轮询带上 `gen`/`conn`，过期 generation 直接回 `revoked`，半死的 Service Worker 永远领不到任务。
 - **中心侧闸门**：`POST /api/ext/jobs/submit` 接受 `target {env_id | client_id | tags}`；被暂停 / 人工接管 / 冷却中的环境对**写操作**返回 `409 E_ENV_STATE`（只读放行），派发前校验能力与规格版本，并支持 `dedupe` 幂等键。
 - **取消真的能打断**：`POST /api/ext/jobs/<id>/cancel` 立即作废 pending 任务；执行中的任务由并行控制轮询 + relay 内取消观察者打断并回传 `cancelled`；超时后迟到的结果记为 `done_late`，已取消的不复活。
@@ -225,21 +268,24 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 ## 🛠 开发与测试
 
 ```bash
-# 完整测试：防泄漏审计、JS/Python 语法检查、v0.30+v0.31 契约测试、HTTP 防跨站测试、真 Chrome E2E
-python -X utf8 tests/test_suite.py
-python -X utf8 tests/test_v031.py
-
-# CI / 无 Chrome 服务器（与 GitHub Actions 完全一致的命令）
+# CI 与无 Chrome 环境跑的无头测试（与 .github/workflows/ci.yml 完全一致）
 python tests/test_suite.py --no-browser
 python tests/test_v031.py --no-browser
-python tests/test_v032_flywheel.py --no-browser   # 组件飞轮契约测试（去掉 --no-browser 跑真实 3 Chrome 跨机联调）
-python tests/test_v033_runtime.py --no-browser   # 运行时控制面契约测试（去掉 --no-browser 跑真实 2 Chrome E2E）
-
+python tests/test_v032_flywheel.py --no-browser
+python tests/test_v033_runtime.py --no-browser
+python tests/test_v035_reliability.py --no-browser
+python tests/test_v036_im.py --no-browser
+python tests/test_model_switch.py
+python tests/test_v037_im_send.py --no-browser
 # 打包扩展 zip 到 dist/（内置敏感词零泄漏扫描）
 python build.py
 ```
 
 完整历史版本更新说明见 [**CHANGELOG.md**](CHANGELOG.md)。
+
+---
+
+如果 ReplayPilot 帮你省下了 Token、或保护了你真正在乎的账号，欢迎点个 ⭐，让更多有同样需求的同行看到它。
 
 ## 开源许可
 

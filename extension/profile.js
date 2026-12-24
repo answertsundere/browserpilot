@@ -1,4 +1,4 @@
-// BrowserPilot Open-Source Edition — Pluggable Profile & Dual-Theme Controller
+// ReplayPilot Open-Source Edition — Pluggable Profile & Dual-Theme Controller
 "use strict";
 (() => {
   const ICONS = {
@@ -8,12 +8,12 @@
 
   window.__AGENT_PROFILE = {
     edition: "open",
-    brandShort: "BP",
-    brandName: "BrowserPilot",
-    brandFull: "BrowserPilot — AI Browser Copilot",
+    brandShort: "RP",
+    brandName: "ReplayPilot",
+    brandFull: "ReplayPilot — AI Browser Copilot",
     defaultDash: "http://127.0.0.1:18765",
     defaultMode: "browser",
-    footerText: "BrowserPilot · Open-Source AI Browser Copilot (MIT)",
+    footerText: "ReplayPilot · Open-Source AI Browser Copilot (MIT)",
     accountPlaceholder: {
       label: "e.g. GitHub / Admin Portal",
       domains: "github.com, app.example.com"
@@ -27,7 +27,7 @@
     ],
     idleText: {
       browser: "待命中 · 在右侧栏告诉我操作哪个页面",
-      chat: "待命中 · BrowserPilot 已连接"
+      chat: "待命中 · ReplayPilot 已连接"
     },
     modes: {
       browser: {

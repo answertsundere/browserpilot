@@ -1,34 +1,37 @@
 <div align="center">
 
-# BrowserPilot
+# ReplayPilot  <sub><sup>formerly BrowserPilot</sup></sub>
 
 **Your own Chrome. Your own model. Teach it once — replay forever at 0 tokens.**
 
 A local-first AI browser copilot that runs **inside your real Chrome side panel**, clicks with human timing (or native CDP input), compiles any completed run into a **deterministic skill** that costs **0 model tokens**, and **locks itself down before it gets your account banned**.
 
-[![Release](https://img.shields.io/github/v/release/answertsundere/browserpilot?style=flat-square&color=2563eb)](https://github.com/answertsundere/browserpilot/releases)
-[![License: MIT](https://img.shields.io/github/license/answertsundere/browserpilot?style=flat-square&color=16a34a)](LICENSE)
-[![CI](https://github.com/answertsundere/browserpilot/actions/workflows/ci.yml/badge.svg)](https://github.com/answertsundere/browserpilot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/answertsundere/replaypilot?style=flat-square&color=2563eb)](https://github.com/answertsundere/replaypilot/releases)
+[![License: MIT](https://img.shields.io/github/license/answertsundere/replaypilot?style=flat-square&color=16a34a)](LICENSE)
+[![CI](https://github.com/answertsundere/replaypilot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/answertsundere/replaypilot/actions/workflows/ci.yml)
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate)
 [![Python stdlib](https://img.shields.io/badge/Backend-Python%203.10%2B%20stdlib-0ea5e9?style=flat-square&logo=python&logoColor=white)](#-quick-start-2-minutes)
 
-**English** · [中文文档](README_ZH.md) · [**⬇ Download for Windows (no Python needed)**](https://github.com/answertsundere/browserpilot/releases/latest) · [Quick Start](#-quick-start-2-minutes) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/answertsundere/browserpilot/issues)
+[**English**](README.md) · [简体中文](README_ZH.md) · [**⬇ Download Windows Bundle (.zip)**](https://github.com/answertsundere/replaypilot/releases/latest) · [**🧩 Get Extension (.zip)**](https://github.com/answertsundere/replaypilot/releases/latest) · [Quick Start](#-quick-start-2-minutes) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/answertsundere/replaypilot/issues)
 
 <br>
 
-[![BrowserPilot live demo](docs/demo/browserpilot-demo.gif)](https://github.com/answertsundere/browserpilot/releases/download/v0.31.0/browserpilot-demo.mp4)
+[![ReplayPilot live demo](docs/demo/replaypilot-demo.gif)](https://github.com/answertsundere/replaypilot/releases/latest/download/browserpilot-demo.mp4)
 
-*Real Chrome recording: ① natural-language search &amp; page-2 data collection → ② one click compiles the run into a skill → ③ **0 Token** deterministic replay (0 model calls) → ④ platform hard-risk page triggers an **instant circuit breaker + 20-minute cooldown lock**. [**▶ Watch HD MP4 (24s, 2.2 MB)**](https://github.com/answertsundere/browserpilot/releases/download/v0.31.0/browserpilot-demo.mp4)*
+*Real Chrome recording: ① natural-language search &amp; page-2 data collection → ② one click compiles the run into a skill → ③ **0 Token** deterministic replay (0 model calls) → ④ platform hard-risk page triggers an **instant circuit breaker + 20-minute cooldown lock**. [**▶ Watch HD MP4 (24s, 2.2 MB)**](https://github.com/answertsundere/replaypilot/releases/latest/download/browserpilot-demo.mp4)*
 
 </div>
 
+> **About the name**: **ReplayPilot** was formerly named **BrowserPilot** (renamed to stand apart from similarly named repositories). GitHub automatically redirects all old repository, release and API URLs, and packages from `v0.37.6` and earlier may still display `BrowserPilot` in Chrome's toolbar — only the brand label changed, functionality and self-update checks are unaffected.
+
+
 ---
 
-## Why BrowserPilot instead of another screenshot-clicking agent?
+## Why ReplayPilot instead of another screenshot-clicking agent?
 
-Most browser agents look impressive in a demo and get throttled, banned, or stuck in retry loops on real accounts. BrowserPilot is built for **running on accounts you actually care about**, on your own machine:
+Most browser agents look impressive in a demo and get throttled, banned, or stuck in retry loops on real accounts. ReplayPilot is built for **running on accounts you actually care about**, on your own machine:
 
-| | Typical cloud / vision-only browser agents | **BrowserPilot** |
+| | Typical cloud / vision-only browser agents | **ReplayPilot** |
 |---|---|---|
 | **Where it runs & where your cookies live** | Remote browser container — you hand over cookies or log in on their server | **Your own Chrome side panel** — cookies, passwords and login sessions never leave your machine |
 | **Input fidelity** | Fixed JS `.click()` (0 ms press, `isTrusted: false`) or fragile pixel coordinates | **Two-tier input**: L1 humanized DOM (curved pointer, 55–115 ms hold, safe off-center point) + L2 **native CDP** `Input.*` (`isTrusted: true`, real Chinese IME insertion) |
@@ -39,28 +42,68 @@ Most browser agents look impressive in a demo and get throttled, banned, or stuc
 
 ---
 
+## 📸 Screenshots
+
+<table>
+  <tr>
+    <td width="33.33%"><img src="docs/screenshots/09-skill-library.png" alt="Skill Library — 0-token Trace-to-Skill replay" width="100%"></td>
+    <td width="33.33%"><img src="docs/screenshots/01-hero-takeover.png" alt="Side panel working on a live page" width="100%"></td>
+    <td width="33.33%"><img src="docs/screenshots/10-sentinel-monitors.png" alt="Event Sentinel 24x7 monitors" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Skill Library</b> — compile once, replay at <b>0 tokens</b></td>
+    <td align="center"><b>Live side panel</b> — works inside your real, logged-in Chrome</td>
+    <td align="center"><b>Event Sentinel</b> — 7×24 monitors without stealing focus</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/02-claude-light.png" alt="Warm-light side panel theme" width="100%"></td>
+    <td><img src="docs/screenshots/03-apple-dark.png" alt="Dark side panel theme" width="100%"></td>
+    <td><img src="docs/screenshots/06-workflow-record.png" alt="Record a run into a parameterized workflow" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Warm-light theme</b> with 3-tier safety modes</td>
+    <td align="center"><b>Dark theme</b> with model capsule</td>
+    <td align="center"><b>Record &amp; replay</b> workflows with <code>{{variables}}</code></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/05-safety-confirm.png" alt="Human confirmation gate before risky clicks" width="100%"></td>
+    <td width="50%"><img src="docs/screenshots/13-hard-risk-cooldown-card.png" alt="Hard-risk cooldown lock card" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Human confirmation gate</b> — risky actions pause and ask before clicking</td>
+    <td align="center"><b>Hard-risk cooldown lock</b> — instant circuit breaker + 20-min cooldown only a human can clear</td>
+  </tr>
+</table>
+
+---
+
 ## 🚀 Quick Start (2 minutes)
 
 You need two pieces: a **tiny local backend** on `127.0.0.1:18765` and the **unpacked Chrome extension**.
 
 ### Option A — Windows zero-install bundle (recommended, no Python required)
 
-1. Download **`browserpilot-full-0.32.0.zip`** from the [**v0.32.0 release page**](https://github.com/answertsundere/browserpilot/releases/tag/v0.32.0) and extract it anywhere (e.g. `D:\browserpilot`).
+1. Open the [**Latest release page**](https://github.com/answertsundere/replaypilot/releases/latest) (green **Latest** badge — currently `v0.37.6`) and download **`browserpilot-full-<version>.zip`** (e.g. `browserpilot-full-0.37.6.zip`). Extract it anywhere (e.g. `D:\replaypilot`).
 2. Double-click **`start.bat`**. It starts the bundled `browserpilot-server-windows-x64.exe` on `http://127.0.0.1:18765` and opens the local Hub.
 3. Load the extension in Chrome:
    - Open `chrome://extensions` and enable **Developer mode** (top right).
    - Click **Load unpacked** and select the extracted **`extension`** folder.
-4. Click the **BrowserPilot** puzzle-piece icon in Chrome's toolbar to open the side panel.
+4. Click the **ReplayPilot** puzzle-piece icon in Chrome's toolbar to open the side panel.
 
-> Windows `start.bat` / macOS `start-mac.command` / Linux `start.sh` scripts are all included in the full bundle.
+> Windows `start.bat` / macOS `start-mac.command` / Linux `start.sh` scripts are all included in the full bundle. If you already run the Python backend yourself, each release page also lists **`browserpilot-extension-<version>.zip`** (just unzip and load) and the standalone **`browserpilot-server-windows-x64.exe`**.
+>
+> Releases prior to `v0.37.6` are marked *Pre-release* for cleaner history browsing — they remain downloadable if you need them.
 
 ### Option B — Run from source (pure Python stdlib, no `pip install`)
 
 Requires **Python 3.10+** and **Chrome / Chromium 116+** (Edge / Brave also work).
 
 ```bash
-git clone https://github.com/answertsundere/browserpilot.git
-cd browserpilot
+git clone https://github.com/answertsundere/replaypilot.git
+cd replaypilot
 
 # OpenAI-compatible endpoint (OpenAI, DeepSeek, Moonshot, Qwen/DashScope, vLLM, LM Studio, ...)
 export OPENAI_BASE_URL=https://api.openai.com/v1
@@ -87,7 +130,7 @@ python server/standalone.py --ai-url https://api.deepseek.com --api-key sk-your-
 python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --model qwen2.5:14b
 ```
 
-Then load `extension/` via `chrome://extensions` → **Developer mode** → **Load unpacked**, and pin **BrowserPilot** to your toolbar.
+Then load `extension/` via `chrome://extensions` → **Developer mode** → **Load unpacked**, and pin **ReplayPilot** to your toolbar.
 
 ### Your first 3 runs
 
@@ -125,7 +168,7 @@ Then load `extension/` via `chrome://extensions` → **Developer mode** → **Lo
 ### 🧩 Component Flywheel — cross-computer UI mining & multi-verified self-healing (new in v0.32.0, opt-in)
 When one operator's Chrome hits a UI quirk (a popup overlay covering the target, a redesigned close button, a stubborn input), other operators running the same site often hit the exact same component. Component Flywheel turns those isolated failures into **shared, verified recipes**:
 
-- **Opt-in & self-hosted**: on the open-source build `flywheelEnabled` is **off by default**. Enable it in **Options → 组件飞轮** and point the extension's backend address (`dash`) to the local or team BrowserPilot server running `server/standalone.py` (or the bundled `.exe`). All hub data lives in a separate SQLite database (`server/component_flywheel.db`).
+- **Opt-in & self-hosted**: on the open-source build `flywheelEnabled` is **off by default**. Enable it in **Options → 组件飞轮** and point the extension's backend address (`dash`) to the local or team ReplayPilot server running `server/standalone.py` (or the bundled `.exe`). All hub data lives in a separate SQLite database (`server/component_flywheel.db`).
 - **Structural fingerprints only — never your data**: uploads contain tag/role/safe CSS classes/selector hint/site pattern and stuck type. **No input values, passwords, cookies, tokens, HTML bodies, screenshots or chat messages** ever enter the hub (client + server double redaction). Stealth domains and password fields are excluded.
 - **Central brain (`server/component_hub.py`)**:
   1. Aggregates stuck reports by `sig_id` into a signature pool and forges a **staging** candidate recipe using a strict **whitelisted JSON DSL** (`dismiss_overlays`, `click_once`, `type_human`, `press_key`, `wait_settle`, `assert`… — **never arbitrary JavaScript**, plus a risky-button filter that refuses submit/pay/delete labels).
@@ -135,7 +178,7 @@ When one operator's Chrome hits a UI quirk (a popup overlay covering the target,
 - **Hub & mining pools**: open `http://127.0.0.1:18765/api/ext/hub` → **「🧩 组件飞轮」** to see online computer nodes (click a name to set a friendly label like "运营-小张"), target a specific computer to mine components on its currently open pages, inspect recipe DSL JSON, dispatch verification, promote or rollback. Mined components also populate a shared component pool (`component_pool`) for future locator resolution.
 
 ### 🖥 Runtime Control Plane — one centre, many browsers, no focus stealing, real cancel, reliable execution kernel (v0.34.0, upgraded to v0.35.0)
-When more than one Chrome profile / computer is attached to the same backend, BrowserPilot now treats each one as a named **environment** (`env_id` + stable `client_id` + `connection_id` + `generation`) instead of an anonymous `client_id`:
+When more than one Chrome profile / computer is attached to the same backend, ReplayPilot now treats each one as a named **environment** (`env_id` + stable `client_id` + `connection_id` + `generation`) instead of an anonymous `client_id`:
 - **Registry & heartbeat with zero new polling**: `extension/runtime_agent.js` registers on startup (`POST /api/ext/envs/register`, idempotent per connection); the existing `jobs/next` long-poll carries `gen`/`conn`, and a stale generation is answered with `revoked` so a half-dead service worker can never execute tasks.
 - **Centre-side gate**: `POST /api/ext/jobs/submit` accepts `target {env_id | client_id | tags}` and rejects **write** operations for paused / human-taken-over / cooling-down environments with `409 E_ENV_STATE` (read-only still passes), checks capability and spec versions before dispatch, and supports a `dedupe` key.
 - **Cancel that actually interrupts**: `POST /api/ext/jobs/<id>/cancel` voids pending jobs and interrupts running ones (a parallel control poll + a cancel watcher inside the relay loop); late results are recorded as `done_late`, cancelled jobs stay `cancelled`.
@@ -223,22 +266,23 @@ When more than one Chrome profile / computer is attached to the same backend, Br
 ## 🛠 Development & tests
 
 ```bash
-# Full suite: zero-leak audit, JS/Python syntax, v0.30 + v0.31 contract tests,
-# standalone HTTP Origin guard tests, and real Chrome E2E
-python -X utf8 tests/test_suite.py
-python -X utf8 tests/test_v031.py
-
-# CI / headless servers without Chrome (exact commands GitHub Actions runs)
+# CI / headless server commands (exactly what .github/workflows/ci.yml runs)
 python tests/test_suite.py --no-browser
 python tests/test_v031.py --no-browser
-python tests/test_v032_flywheel.py --no-browser   # Component flywheel contracts (add without --no-browser for real 3-Chrome E2E)
-python tests/test_v033_runtime.py --no-browser   # Runtime control plane contracts (add without --no-browser for real 2-Chrome E2E)
-
-# Build extension zip into dist/ (runs built-in forbidden-token leak audit)
+python tests/test_v032_flywheel.py --no-browser
+python tests/test_v033_runtime.py --no-browser
+python tests/test_v035_reliability.py --no-browser
+python tests/test_v036_im.py --no-browser
+python tests/test_model_switch.py
+python tests/test_v037_im_send.py --no-browser
 python build.py
 ```
 
 See [**CHANGELOG.md**](CHANGELOG.md) for full per-version release notes.
+
+---
+
+If ReplayPilot saves you tokens or protects an account you care about, a ⭐ helps other developers and operators find it.
 
 ## License
 

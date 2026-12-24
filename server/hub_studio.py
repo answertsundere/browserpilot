@@ -443,7 +443,7 @@ def export_activity_csv(trace_dir: str, days: int = 7) -> bytes:
     return buf.getvalue().encode("utf-8")
 
 
-def render_hub_html(brand_name: str = "BrowserPilot", brand_subtitle: str = "进化总控台", default_days: int = 7) -> str:
+def render_hub_html(brand_name: str = "ReplayPilot", brand_subtitle: str = "进化总控台", default_days: int = 7) -> str:
     b_esc = html.escape(brand_name)
     s_esc = html.escape(brand_subtitle)
     d_num = max(1, min(int(default_days or 7), 30))
