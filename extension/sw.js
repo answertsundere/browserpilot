@@ -85,6 +85,107 @@ async function dashFetch(path, opts = {}) {
   }
 }
 
+
+// ---------------------------------------------------------------- 网页工作室（v0.39.0）
+const STUDIO_PAGE_FILE = "artifact_studio_page.js";
+function _isArtifactStudioUrl(u) {
+  const s = String(u || "");
+  if (!/^https?:\/\/[^/]+\/api\/ext\/artifact(?:\?|$)/.test(s)) return false;
+  if (/[?&]download=1(?:&|$)/.test(s)) return false;
+  return /[?&]id=[a-f0-9]{16}(?:&|$)/.test(s);
+}
+async function studioInjectTab(tabId, allFrames) {
+  const tid = Number(tabId);
+  if (!tid) return { ok: false, error: "no_tabId" };
+  try {
+    if (allFrames) {
+      let frameIds = [];
+      if (chrome.webNavigation && chrome.webNavigation.getAllFrames) {
+        const frames = await chrome.webNavigation.getAllFrames({ tabId: tid });
+        frameIds = (frames || []).filter((f) => f.frameId !== 0 && _isArtifactStudioUrl(f.url)).map((f) => f.frameId);
+      }
+      if (!frameIds.length) return { ok: false, error: "no_matching_subframes", code: "no_subframes" };
+      await _execScript({ target: { tabId: tid, frameIds }, world: "ISOLATED", files: [STUDIO_PAGE_FILE] }, 18000, "studio_inject_timeout", true);
+      return { ok: true, tabId: tid, frameIds };
+    }
+    await _execScript({
+      target: { tabId: tid },
+      world: "ISOLATED",
+      files: [STUDIO_PAGE_FILE],
+    }, 18000, "studio_inject_timeout", true);
+    return { ok: true, tabId: tid };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e), code: (e && e.code) || "inject_error" };
+  }
+}
+async function studioOpenPage(msg, sender) {
+  const c = await cfg();
+  const dash = String(c.dash || DEF_CFG.dash || "http://127.0.0.1:8765").replace(/\/$/, "");
+  let aid = String(msg.artifactId || "").trim().toLowerCase();
+  let baseUrl = String(msg.url || "").trim();
+  if (!aid && baseUrl) {
+    try { aid = String(new URL(baseUrl).searchParams.get("id") || "").toLowerCase(); } catch (_) {}
+  }
+  if (!baseUrl && aid) baseUrl = dash + "/api/ext/artifact?id=" + encodeURIComponent(aid);
+  if (!baseUrl) return { ok: false, error: "studioOpen 缺少 url 或 artifactId" };
+  try {
+    const u = new URL(baseUrl);
+    if (!u.searchParams.get("studio")) u.searchParams.set("studio", "1");
+    if (msg.branch) u.searchParams.set("branch", String(msg.branch));
+    if (msg.extraQuery) {
+      const eq = String(msg.extraQuery).replace(/^\?/, "").split("&");
+      for (const kv of eq) {
+        const idx = kv.indexOf("=");
+        if (idx > 0) u.searchParams.set(decodeURIComponent(kv.slice(0, idx)), decodeURIComponent(kv.slice(idx + 1)));
+      }
+    }
+    baseUrl = u.toString();
+  } catch (_) {}
+  const focus = msg.focus !== false;
+  const wantBranch = msg.branch ? String(msg.branch) : "";
+  let existing = null;
+  try {
+    const tabs = await chrome.tabs.query({ url: ["http://*/api/ext/artifact*", "https://*/api/ext/artifact*"] });
+    for (const t of tabs) {
+      const s = String(t.url || "");
+      if (!s.includes("id=" + aid) || /[?&]download=1/.test(s)) continue;
+      const hasBranch = /[?&]branch=/.test(s);
+      if (wantBranch) {
+        if (s.includes("branch=" + wantBranch)) { existing = t; break; }
+        if (!existing) existing = t;
+      } else if (!hasBranch || !existing) {
+        existing = t;
+        if (!hasBranch) break;
+      }
+    }
+  } catch (_) {}
+  let tabId = 0;
+  let reused = false;
+  if (existing && existing.id) {
+    tabId = existing.id;
+    reused = true;
+    const curUrl = String(existing.url || "");
+    const needNav = curUrl.indexOf("studio=1") < 0 || (wantBranch && curUrl.indexOf("branch=" + wantBranch) < 0);
+    try {
+      if (needNav) await chrome.tabs.update(tabId, { url: baseUrl, active: focus });
+      else if (focus) await chrome.tabs.update(tabId, { active: true });
+    } catch (_) {}
+    if (focus && _mayBringToFront("operator")) { try { await focusTabNow(tabId, true); } catch (_) {} }
+  } else {
+    const t = await chrome.tabs.create({ url: baseUrl, active: focus });
+    tabId = t && t.id ? t.id : 0;
+    if (focus && tabId && _mayBringToFront("operator")) { try { await focusTabNow(tabId, true); } catch (_) {} }
+  }
+  if (!tabId) return { ok: false, error: "无法打开工作室标签页" };
+  try { await waitComplete(tabId, 15000); } catch (_) {}
+  let inj = await studioInjectTab(tabId, false);
+  if (!inj.ok && !reused) {
+    await new Promise((r) => setTimeout(r, 800));
+    inj = await studioInjectTab(tabId, false);
+  }
+  return { ok: true, tabId, reused, injected: !!inj.ok, inject_error: inj.ok ? "" : inj.error, url: baseUrl };
+}
+
 // Optional enterprise domain bridges are loaded via RUNTIME_CFG.extraScripts.
 
 // ---------------------------------------------------------------- 浏览器接管
@@ -1532,7 +1633,7 @@ async function browserOp(op, a) {
   // v0.33.0：每个动作前刷新一次后台/前台模式（缓存 1s 内复用），Options 切换后下一个动作立即生效
   try { await _envModeNow(); } catch (_) {}
   // v0.31.0 硬风控冷却预检：冷却期内拦截一切写入/动作/接口重放，仅放行只读感知与标签管理
-  if (["open", "tabs", "snapshot", "extract", "wait", "scroll", "vision", "close", "im_map", "im_list", "im_open", "im_read", "im_sync"].indexOf(op) < 0) {
+  if (["open", "tabs", "snapshot", "extract", "wait", "scroll", "vision", "close", "im_map", "im_list", "im_open", "im_read", "im_sync", "read_composer"].indexOf(op) < 0) {
     if (!(op === "api" && String(a.action || "") === "list")) {
       try {
         const tid = a.tab_id || await activeTabId();
@@ -1560,6 +1661,41 @@ async function browserOp(op, a) {
     } catch (_) {}
   }
   if (op === "open" && a.tab_id) _clearTabBad(Number(a.tab_id));
+  // BP_STUCK_GUARD_V1：只读输入框残留探测（供 run_chat 收尾核对未发出文字，不抢前台焦点、零点击零写入）
+  if (op === "read_composer") {
+    try {
+      const tid = Number(a.tab_id || 0) || (await activeTabId());
+      if (!tid) return { ok: false, error: "no_tab_id" };
+      const rr = await inject(tid, "ISOLATED", (args) => {
+        try {
+          const sel = args[0], txt = args[1], idx = args[2];
+          const pickEd = (n) => (n && (n.isContentEditable || n.tagName === "INPUT" || n.tagName === "TEXTAREA")) ? n : null;
+          let el = null;
+          if (sel) { try { el = document.querySelector(sel); } catch (_) {} }
+          if (!el) {
+            const ae = pickEd(document.activeElement);
+            if (ae) {
+              const av = String(ae.isContentEditable ? (ae.textContent || "") : (ae.value || ""));
+              if (!txt || av.indexOf(txt.slice(0, Math.min(8, txt.length))) >= 0) el = ae;
+            }
+          }
+          if (!el) {
+            const eds = Array.from(document.querySelectorAll("textarea, [contenteditable=true], [contenteditable=''], input[type=text]")).map(pickEd).filter(Boolean);
+            for (const cand of eds) {
+              const cv = String(cand.isContentEditable ? (cand.textContent || "") : (cand.value || ""));
+              if (txt && cv.indexOf(txt.slice(0, Math.min(12, txt.length))) >= 0) { el = cand; break; }
+            }
+            if (!el && eds.length) el = eds[0];
+          }
+          if (!el) return { ok: false, error: "composer_not_found" };
+          const v = String(el.isContentEditable ? (el.textContent || "") : (el.value != null ? el.value : ""));
+          const still = (v.trim().length > 0) && (txt ? v.indexOf(txt.slice(0, Math.min(12, txt.length))) >= 0 : v.trim().length > 0);
+          return { ok: true, still: still, len: v.length, preview: v.slice(0, 60), tab_id: tid };
+        } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      }, [String(a.selector || ""), String(a.text || ""), (a.index != null ? Number(a.index) : null)], { timeoutMs: 2500, noBadMark: true });
+      return rr && typeof rr === "object" ? rr : { ok: false, error: "read_composer_empty" };
+    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+  }
 
   // 0.7.0 Macro-Batching：一次 relay 里顺序跑多步（最多 12 步，遇错即停，聚合四段 telemetry），减少模型往返
   if (op === "do" || op === "batch") {
@@ -2056,18 +2192,53 @@ async function _browserOp(op, a) {
       let r = await _act(await dispatchTypeAction(tabId, fm, a, allowPass, true));
       if (!r) r = { ok: false, error: fm ? "frame_unavailable" : "page_unavailable" };
       if (locResT.locRetries) r.loc_retries = locResT.locRetries;
-      if (r && r.ok && !r.blocked && (r.value_ok === false || r.text_ok === false) && !_stopped() && !a.no_retry) {
+      // BP_STUCK_GUARD_V1 BEGIN —— submit=true 时严禁因「输入框被清空导致 value_ok=false」误判重打原话；
+      // 同时补做提交后输入框回读：仍残留文字则明确标 submitted:false + unsubmitted:true + 中文告警，绝不谎报「输入完成」。
+      if (r && r.ok && !r.blocked && !a.submit && (r.value_ok === false || r.text_ok === false) && !_stopped() && !a.no_retry) {
         await _wait(250);
         const rRetry = await _act(await dispatchTypeAction(tabId, fm, Object.assign({}, a, { submit: false }), allowPass, false));
         if (rRetry && rRetry.ok) { r = Object.assign({}, rRetry, { type_retried: true }); if (locResT.locRetries) r.loc_retries = locResT.locRetries; }
+      }
+      if (r && r.ok && !r.blocked && a.submit) {
+        await _wait(220);
+        let _rb = null;
+        try {
+          _rb = await _callPageInFrame(tabId, fm, "read_type_value",
+            [fm ? (fm.local || 0) : (a.index || 0), String(a.selector || ""), String(a.locate_text || ""), String(a.near || ""), String(a.text || "").slice(0, 40), false]);
+        } catch (_) { _rb = null; }
+        const _txtLen = String(a.text || "").trim().length;
+        if (_rb && _rb.ok !== false && typeof _rb.len === "number") {
+          const _left = _rb.len;
+          if (_left === 0) {
+            r.submitted = true;
+            r.unsubmitted = false;
+            r.note = "提交动作已执行且输入框已清空（发送成功的典型表现），请勿因 value_ok=false 再次输入或重发。";
+          } else if (_rb.value_ok === true || _rb.text_ok === true || _left >= 2 || _txtLen <= 3) {
+            r.submitted = false;
+            r.unsubmitted = true;
+            r.composer_left_len = _left;
+            r.submitted_state_source = "post_submit_composer_readback";
+            r.warning = "文字已填入输入框，但执行提交后输入框内仍有文字残留，消息可能还没发出去。请用只读快照确认发送按钮位置并点击发送，切勿直接向用户报告已完成。";
+          } else {
+            r.submitted = null;
+            r.unsubmitted = false;
+            r.composer_left_len = _left;
+          }
+        } else {
+          r.submitted = null;
+          r.unsubmitted = false;
+          r.submit_unconfirmed = true;
+        }
       }
       const _tw = Number(a.wait_ms) || 240; await settle(tabId, { quiet_ms: 60 }, Math.max(60, Math.min(_tw, 1000)));
       if (r && r.ok) r = await _attachVerify(tabId, pre, r, false, fm ? fm.frameId : 0);
       if (fm) { r.frame_id = fm.frameId; if (r.target && !r.target.frame) r.target = Object.assign({}, r.target, { frame: fm.frameId }); }
       if (a.trace_dom && r && !r.ok) r = await _traceDom(tabId, r);
-      if (r && ((!r.ok && !r.blocked) || r.covered || r.value_ok === false || r.text_ok === false)) r = await _failShot(tabId, r);   // 0.16.0 失败自动截图
+      const _isUnsub = !!(r && (r.unsubmitted || (a.submit && r.submitted === false)));
+      const _submitOkCleared = !!(r && a.submit && r.submitted === true);
+      if (r && (!_isUnsub && _submitOkCleared ? ((!r.ok && !r.blocked) || r.covered) : ((!r.ok && !r.blocked) || r.covered || r.value_ok === false || r.text_ok === false || _isUnsub))) r = await _failShot(tabId, r);
       if (r && r.blocked) await pageFx(tabId, "done", { label: _blockedFxLabel(r) });
-      else await pageFx(tabId, r && r.ok ? "done" : "error", { label: r && r.ok ? "输入完成" : "输入未完成" });
+      else await pageFx(tabId, (r && r.ok && !_isUnsub) ? "done" : "error", { label: _isUnsub ? "已填入，未发出" : (r && r.ok ? "输入完成" : "输入未完成") });
       if (a.shot && r && r.ok) r = await _stepShot(tabId, r);
       return r;
     }
@@ -2636,7 +2807,18 @@ async function _imBrowserOp(op, a) {
   const rs = await _resolveImSpec(sid, a.spec);
   if (!rs.ok) return rs;
   const spec = rs.spec;
-  const tabId = Number(a.tab_id || 0) || await activeTabId();
+  let tabId = Number(a.tab_id || 0) || 0;
+  if (!tabId) {
+    try {
+      const _allT = await chrome.tabs.query({});
+      for (const _t of _allT) {
+        const _u = String((_t && _t.url) || "");
+        if (!_u || !/^https?:/i.test(_u)) continue;
+        if (typeof specMatches === "function" && spec && specMatches(spec, _u)) { tabId = _t.id; break; }
+      }
+    } catch (_) {}
+  }
+  if (!tabId) tabId = await activeTabId();
   if (!tabId) return { ok: false, error: "no_tab", code: "no_tab" };
   let tab = null; try { tab = await chrome.tabs.get(tabId); } catch (_) {}
   if (!tab) return { ok: false, error: "tab_gone", code: "tab_gone" };
@@ -2664,6 +2846,103 @@ async function _imBrowserOp(op, a) {
   if (r && typeof r === "object") { r.readonly = true; r.spec_id = spec.id; r.spec_version = spec.version; }
   return r;
 }
+
+// BP_STUCK_GUARD_V1 BEGIN —— 可信发送动作代理 + 「填字未发送 / 待处理消息」常驻角标与缓存
+async function _imTrustedAct(msg) {
+  try {
+    const tabId = Number(msg.tab_id || 0) || (await activeTabId());
+    if (!tabId) return { ok: false, error: "no_tab_id" };
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t || !/^https?:\/\//i.test(String(t.url || ""))) return { ok: false, error: "non_http_tab" };
+    await _ensureCdpAttached(tabId);
+    if (msg.action === "key") {
+      const keyName = String(msg.key || "Enter");
+      const r = await CdpInput.key(tabId, keyName, Array.isArray(msg.modifiers) ? msg.modifiers : []);
+      return { ok: !!(r && r.ok), trusted: true, key: keyName };
+    }
+    // click：优先用传入的页内绝对坐标（imSend 已算 iframe 偏移）；否则按 selector 取实时中心坐标
+    let x = Number(msg.x), y = Number(msg.y);
+    if (msg.selector || !isFinite(x) || !isFinite(y)) {
+      const meas = await inject(tabId, "ISOLATED", (sel) => {
+        try {
+          const el = document.querySelector(sel || "");
+          if (!el) return { ok: false, error: "not_found" };
+          el.scrollIntoView({ block: "center", inline: "center" });
+          const r = el.getBoundingClientRect();
+          if (!r || (r.width <= 0 && r.height <= 0)) return { ok: false, error: "invisible" };
+          return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+        } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      }, [String(msg.selector || "")], { timeoutMs: 2000, noBadMark: true });
+      if (!meas || !meas.ok) return { ok: false, error: "measure_failed" };
+      x = meas.x; y = meas.y;
+    }
+    if (!isFinite(x) || !isFinite(y)) return { ok: false, error: "bad_coords" };
+    const r = await CdpInput.click(tabId, Math.round(x), Math.round(y), {});
+    return { ok: !!(r && r.ok), trusted: true, x, y };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+let _imAttnPollRunning = false;
+async function _imAttentionPoll(force) {
+  if (_imAttnPollRunning && !force) return null;
+  _imAttnPollRunning = true;
+  try {
+    const r = await dashFetch("/api/ext/im/attention?limit=50", { timeoutMs: 10000 });
+    if (!r || !r.ok || !r.data) return null;
+    const d = r.data;
+    const cnt = Number(d.badge_count != null ? d.badge_count : (d.count || 0)) || 0;
+    const copied = Number(d.copied_count || 0) || 0;
+    const cache = { ts: Date.now(), count: cnt, copied_count: copied, typed_count: Number(d.typed_count || 0) || 0,
+                    unknown_count: Number(d.unknown_count || 0) || 0, failed_count: Number(d.failed_count || 0) || 0,
+                    items: Array.isArray(d.items) ? d.items.slice(0, 20) : [],
+                    copied_items: Array.isArray(d.copied_items) ? d.copied_items.slice(0, 10) : [] };
+    try {
+      const prevSt = await chrome.storage.local.get({ imAttentionCache: null, imAttnBadgeOn: false });
+      const prevCount = Number((prevSt.imAttentionCache || {}).count || 0);
+      await chrome.storage.local.set({ imAttentionCache: cache });
+      if (cnt > 0 || copied > 0) {
+        const showCnt = cnt > 0 ? cnt : ("C" + (copied > 9 ? 9 : copied));
+        let curTxtBefore = "";
+        try { curTxtBefore = await chrome.action.getBadgeText({}); } catch (_) {}
+        await chrome.action.setBadgeBackgroundColor({ color: "#ea580c" });
+        if (curTxtBefore !== "警") {
+          await chrome.action.setBadgeText({ text: String(showCnt) });
+          await chrome.action.setTitle({ title: "运营助手：有 " + cnt + " 条消息未确认发出/卡在输入框（" + Number(d.typed_count || 0) + " 条字在输入框未发）" + (copied ? "，另有 " + copied + " 条复制待发" : "") });
+        }
+        await chrome.storage.local.set({ imAttnBadgeOn: true });
+        if (cnt !== prevCount || force) {
+          try { chrome.runtime.sendMessage({ type: "imAttentionChanged", payload: cache }).catch(() => {}); } catch (_) {}
+        }
+      } else {
+        if (prevSt.imAttnBadgeOn) {
+          let curTxt = "";
+          try { curTxt = await chrome.action.getBadgeText({}); } catch (_) {}
+          if (curTxt !== "警") {
+            await chrome.action.setBadgeText({ text: "" });
+          }
+        }
+        await chrome.storage.local.set({ imAttnBadgeOn: false });
+        try { chrome.action.setTitle({ title: "" }); } catch (_) {}
+        if (prevCount !== 0 || force) {
+          try { chrome.runtime.sendMessage({ type: "imAttentionChanged", payload: cache }).catch(() => {}); } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    return cache;
+  } catch (_) {
+    return null;
+  } finally {
+    _imAttnPollRunning = false;
+  }
+}
+try { chrome.alarms.create("bp-im-attention", { periodInMinutes: 0.5 }); } catch (_) {}
+try {
+  chrome.alarms.onAlarm.addListener((a) => { if (a && a.name === "bp-im-attention") _imAttentionPoll(false).catch(() => {}); });
+} catch (_) {}
+try { setTimeout(() => { _imAttentionPoll(false).catch(() => {}); }, 4000); } catch (_) {}
+// BP_STUCK_GUARD_V1 END
 
 async function _imSendBrowserOp(a) {
   a = a || {};
@@ -2893,7 +3172,9 @@ function _watchCancelWhile(jobId, pollParams, trigger) {
   let stop = false;
   const loop = (async () => {
     try {
-      for (let i = 0; i < 40 && !stop; i++) {
+      // v0.38.0：观察者覆盖整个任务预算（原 40×400ms=16s 上限：超过 16s 的批次此后收不到取消；runJob 预算最大 45s）
+      const _t0 = Date.now();
+      for (let i = 0; !stop && Date.now() - _t0 < 75000; i++) {
         await sleep(400);
         if (stop) break;
         const qs = "client_id=" + encodeURIComponent(pollParams.client_id) + "&wait=0&ctrl_only=1" + (pollParams.conn ? "&conn=" + encodeURIComponent(pollParams.conn) + "&gen=" + encodeURIComponent(pollParams.gen) : "");
@@ -3220,6 +3501,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || !msg.type) return { ok: false, error: "bad message" };
     switch (msg.type) {
       case "ping": return { ok: true, t: Date.now(), relay: relayOn };
+      // BP_STUCK_GUARD_V1：IM 可信点击/回车（供 im_engine.js 在点击发送按钮/回车时升级 isTrusted=true）与未发送提醒轮询
+      case "imTrustedAct": return await _imTrustedAct(msg);
+      case "imAttentionNow": {
+        const fresh = await _imAttentionPoll(true);
+        if (fresh) return { ok: true, attention: fresh };
+        const st = await chrome.storage.local.get({ imAttentionCache: null });
+        return { ok: !!(st.imAttentionCache), attention: st.imAttentionCache || { count: 0, items: [], copied_items: [] } };
+      }
+      case "imAttentionOpenHub": {
+        try {
+          const c = await cfg();
+          const url = c.dash.replace(/\/$/, "") + "/api/ext/hub#focus=im-attn";
+          const tabs = await chrome.tabs.query({ url: c.dash.replace(/\/$/, "") + "/api/ext/hub*" }).catch(() => []);
+          if (tabs && tabs.length) {
+            await chrome.tabs.update(tabs[0].id, { active: true, url });
+            try { await chrome.windows.update(tabs[0].windowId, { focused: true }); } catch (_) {}
+            return { ok: true, tabId: tabs[0].id };
+          }
+          const nt = await chrome.tabs.create({ url, active: true });
+          return { ok: true, tabId: nt && nt.id };
+        } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      }
       case "ensureClientId": return { ok: true, clientId: await clientId() };
       case "getCooldowns": return { ok: true, cooldowns: await listCooldowns() };
       case "syncApiSense": return await syncApiSenseScript();
@@ -3275,6 +3578,129 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       case "pageSpec": return await pageSpecFor(msg.url || (sender.tab && sender.tab.url) || "");
       case "dash": return await dashFetch(msg.path, msg);
+      case "studioOpen": return await studioOpenPage(msg, sender);
+      case "studioOpenLab": {
+        if (!msg.artifactId) return { ok: false, error: "缺少 artifactId" };
+        const labUrl = chrome.runtime.getURL("studio_lab.html") + "?id=" + encodeURIComponent(String(msg.artifactId));
+        const t = await chrome.tabs.create({ url: labUrl, active: true });
+        return { ok: true, tabId: (t && t.id) || 0, url: labUrl };
+      }
+      case "studioInject": return await studioInjectTab(Number(msg.tabId) || 0, !!msg.allFrames);
+      case "studioRunOnTab": {
+        const aid = String(msg.artifactId || (msg.payload && msg.payload.artifactId) || "").trim().toLowerCase();
+        if (!/^[a-f0-9]{16}$/.test(aid)) return { ok: false, error: "artifactId 无效" };
+        let tabId = 0;
+        try {
+          const tabs = await chrome.tabs.query({ url: ["http://*/api/ext/artifact*", "https://*/api/ext/artifact*"] });
+          for (const t of tabs) {
+            const s = String(t.url || "");
+            if (s.includes("id=" + aid) && !/[?&]download=1/.test(s) && !/[?&]branch=[123]/.test(s)) { tabId = t.id; break; }
+          }
+        } catch (_) {}
+        if (!tabId) {
+          const op = await studioOpenPage({ artifactId: aid, branch: "", focus: msg.focus !== false }, sender);
+          if (op && op.tabId) tabId = op.tabId;
+        }
+        if (!tabId) return { ok: false, error: "无法打开工作室标签页" };
+        try { await studioInjectTab(tabId, false); } catch (_) {}
+        const t0 = Date.now();
+        let ready = false;
+        while (Date.now() - t0 < 15000) {
+          try {
+            const pr = await chrome.tabs.sendMessage(tabId, { type: "studioCommand", targetId: aid, cmd: "ping" });
+            if (pr && pr.ready) { ready = true; break; }
+          } catch (_) {}
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        if (!ready) return { ok: false, error: "studio_tab_not_ready", tabId };
+        const pl = Object.assign({}, msg.payload || {});
+        pl.type = "studioCommand";
+        pl.targetId = aid;
+        pl.targetBranch = "main";
+        if (!pl.cmd) pl.cmd = "run";
+        if (String(pl.cmd).toLowerCase() === "run" && pl.wait == null) pl.wait = true;
+        const res = await chrome.tabs.sendMessage(tabId, pl);
+        if (res && typeof res === "object") { if (!res.tabId) res.tabId = tabId; return res; }
+        return { ok: false, error: "empty_tab_response", tabId };
+      }
+      case "studioMainEval": {
+        const senderFrameUrl = (sender && (sender.url || (sender.tab && sender.tab.url))) || "";
+        let tid = 0;
+        if (sender && sender.tab && sender.tab.id && _isArtifactStudioUrl(senderFrameUrl)) tid = sender.tab.id;
+        if (!tid) return { ok: false, error: "studioMainEval 仅允许在网页工作室页面中调用", code: "forbidden_origin", cdp_fallback: false };
+        if (typeof CdpInput === "undefined") return { ok: false, error: "cdp_input 未加载", cdp_fallback: true };
+        const js = String(msg.js || "");
+        if (js.length > 200000) return { ok: false, error: "脚本过长", cdp_fallback: false };
+        try {
+          const wasAttached = CdpInput.isAttached(tid);
+          await CdpInput.attach(tid);
+          try {
+            const expr = "(async function(){try{var __v=await (async function(){\n" + js + "\n}).apply(window);var __s=null;if(typeof __v!=='undefined'){try{__s=JSON.parse(JSON.stringify(__v));}catch(_e){try{__s=String(__v);}catch(__e){__s='[obj]';}}}return JSON.stringify({ok:true,value:__s});}catch(e){return JSON.stringify({ok:false,error:String(e&&e.stack||e)});}})()";
+            let contextId = null;
+            try {
+              const ctxs = [];
+              const onEv = (src, method, params) => {
+                if (src && src.tabId === tid && method === "Runtime.executionContextCreated" && params && params.context) ctxs.push(params.context);
+              };
+              chrome.debugger.onEvent.addListener(onEv);
+              try {
+                await chrome.debugger.sendCommand({ tabId: tid }, "Runtime.enable", {});
+                await new Promise((r) => setTimeout(r, 100));
+              } finally { try { chrome.debugger.onEvent.removeListener(onEv); } catch (_) {} }
+              const wantFid = sender && typeof sender.frameId === "number" ? sender.frameId : null;
+              if (wantFid != null && wantFid > 0) {
+                const hit = ctxs.find((c) => c.auxData && c.auxData.frameId === wantFid);
+                if (hit) contextId = hit.id;
+              }
+            } catch (_) { contextId = null; }
+            if (sender && typeof sender.frameId === "number" && sender.frameId > 0 && contextId == null) {
+              return { ok: false, error: "subframe_context_not_found", cdp_fallback: false };
+            }
+            const evalParams = { expression: expr, awaitPromise: true, returnByValue: true, userGesture: true };
+            if (contextId != null) evalParams.contextId = contextId;
+            const r = await chrome.debugger.sendCommand({ tabId: tid }, "Runtime.evaluate", evalParams);
+            const val = r && r.result && r.result.value;
+            if (typeof val === "string") {
+              try { const o = JSON.parse(val); return { ok: !!o.ok, value: o.value != null ? o.value : null, error: o.error || null, via: "cdp" }; } catch (_) {}
+            }
+            const desc = r && r.exceptionDetails && ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text);
+            return { ok: false, error: String(desc || "main_eval_empty"), via: "cdp" };
+          } finally {
+            if (!wasAttached) { try { await CdpInput.detach(tid, "studio_eval_done"); } catch (_) {} }
+          }
+        } catch (e) {
+          return { ok: false, error: String((e && e.message) || e), cdp_fallback: true };
+        }
+      }
+      case "studioCdp": {
+        const op = String(msg.op || "");
+        let tid = 0;
+        if (sender && sender.tab && sender.tab.id && _isArtifactStudioUrl(sender.tab.url)) tid = sender.tab.id;
+        if (!tid) return { ok: false, error: "studioCdp 仅允许在网页工作室标签中调用", code: "forbidden_origin", cdp_unavailable: false };
+        if (typeof CdpInput === "undefined") return { ok: false, error: "cdp_input 未加载", code: "no_cdp_input", cdp_unavailable: true };
+        try {
+          if (op === "click") {
+            return await CdpInput.click(tid, Number(msg.x), Number(msg.y), { double: !!msg.double });
+          }
+          if (op === "type") {
+            return await CdpInput.typeText(tid, Number(msg.x) || 0, Number(msg.y) || 0, String(msg.text != null ? msg.text : ""), { clear: msg.clear !== false, submit: !!msg.submit });
+          }
+          if (op === "key") {
+            return await CdpInput.key(tid, String(msg.key || "Enter"), Array.isArray(msg.modifiers) ? msg.modifiers : []);
+          }
+          return { ok: false, error: "不支持的 studioCdp op: " + op };
+        } catch (e) {
+          const code = String((e && (e.code || e.name)) || "cdp_error");
+          const unavail = !!(e && e.cdp_unavailable) || /cdp_unavailable|debugger|attach|target_closed/i.test(code);
+          return { ok: false, error: String((e && e.message) || e), code, cdp_unavailable: unavail };
+        }
+      }
+      case "studioEvent": {
+        try {
+          chrome.runtime.sendMessage({ type: "studioEventBroadcast", event: msg.event || null }, () => { void (chrome.runtime && chrome.runtime.lastError); });
+        } catch (_) {}
+        return { ok: true };
+      }
       case "panic": {
         _panicUntil = msg.on ? Date.now() + (Number(msg.ms) || 60000) : 0;
         if (msg.on) { fxActive = false; fxActiveTabId = 0; fxIdleSet(true, "已停止 · 待命中").catch(() => {}); }
@@ -3742,4 +4168,31 @@ async function idbOpen() {
     });
   }
   return idbOpen.db;
+}
+
+// 网页工作室：预览页刷新/导航完成后自动恢复工作室控制器（v0.39.0）
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  try {
+    if (!tabId || !info || info.status !== "complete") return;
+    const url = (tab && tab.url) || "";
+    if (!_isArtifactStudioUrl(url)) return;
+    setTimeout(() => { studioInjectTab(tabId, false).catch(() => {}); }, 250);
+  } catch (_) {}
+});
+
+// 网页工作室：扩展页（studio_lab.html 等）内的跨域预览子帧导航完成后按 frameId 精准注入（v0.39.0）
+if (chrome.webNavigation && chrome.webNavigation.onCompleted) {
+  chrome.webNavigation.onCompleted.addListener((details) => {
+    try {
+      if (!details || !details.tabId || details.frameId === 0) return;
+      if (!_isArtifactStudioUrl(details.url)) return;
+      setTimeout(() => {
+        chrome.scripting.executeScript({
+          target: { tabId: details.tabId, frameIds: [details.frameId] },
+          world: "ISOLATED",
+          files: ["artifact_studio_page.js"]
+        }).catch(() => {});
+      }, 200);
+    } catch (_) {}
+  });
 }

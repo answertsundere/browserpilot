@@ -920,6 +920,19 @@
       if (!el) return { ok: false, error: "E_NO_INPUT", code: "E_NO_INPUT", retryable: false };
       const composerMode = mode !== "auto" ? mode : (el.tagName === "INPUT" ? "input" : el.tagName === "TEXTAREA" ? "textarea" : "contenteditable");
       const prevComposer = composerVal(el);
+      if (payload.commit_only) {
+        if (preMatchCount > 0) {
+          await imActWrite(jobId, { ts: 0, state: "not_sent", already_sent: true, updated: Date.now() });
+          return { ok: true, already_confirmed: true, peer_key: peerKey, message_id: null, spec_id: spec.id, spec_version: spec.version || 1,
+                   how: "commit_only_precheck_existing_bubble", receipt: { state: "sent", text_hash: th, chars: text.length, at: Math.floor(Date.now() / 1000), message_id: null, preview, evidence: "already_present_before_commit" } };
+        }
+        if (normComposer(prevComposer) !== targetInputNorm) {
+          await imActWrite(jobId, { ts: 0, state: "not_sent", updated: Date.now() });
+          return { ok: false, error: "E_COMPOSER_CHANGED", code: "E_COMPOSER_CHANGED", error_code: "E_COMPOSER_CHANGED",
+                   message: "composer text changed since draft; commit_only refused to click", retryable: false, unknown: false, peer_key: peerKey,
+                   receipt: { state: "not_sent", text_hash: th, chars: text.length, at: Math.floor(Date.now() / 1000), preview, evidence: "composer_text_changed_before_commit" } };
+        }
+      } else {
       setComposerValue(el, text, composerMode);
       await spinUntil(120, () => normComposer(composerVal(el)) === targetInputNorm || null);
       let okInput = normComposer(composerVal(el)) === targetInputNorm;
@@ -937,21 +950,107 @@
 
       // 4b) 写入后、派发发送事件前取消：恢复输入框原值，不产生任何发送事件
       if (await isImCancelled(jobId)) {
-        setComposerValue(el, prevComposer, composerMode);
+        if (!payload.commit_only) setComposerValue(el, prevComposer, composerMode);
         await imActWrite(jobId, { ts: 0, state: "not_sent", cancelled: true, updated: Date.now() });
         return Object.assign(cancelBefore(), { draft_restored: true });
       }
       if (!okInput) {
         setComposerValue(el, prevComposer, composerMode);
+        if (!payload.commit_only) setComposerValue(el, prevComposer, composerMode);
         return { ok: false, error: "E_INPUT_REJECTED", code: "E_INPUT_REJECTED", retryable: false };
       }
+      }
 
-      // 5) 写副作用锚点（await 完成后同一微任务链同步派发点击/回车，消除锚点与点击之间的交错窗口）
+      // 5) 写副作用锚点 + 5b) 派发发送动作（BP_STUCK_GUARD_V1：支持可信 CDP 点击/回车、禁用按钮识别、有限次安全重试与 manual_copy 模式）
+      const sendBtnSel = inputCfg.sendButton || ((typeof inputCfg.send === "string" && inputCfg.send.indexOf("button:") === 0) ? inputCfg.send.slice(7) : "");
+      const _imTabId = Number(payload.tab_id || 0) || 0;
+      const useTrustedInput = inputCfg.trustedInput !== false;
+      let clickCount = 0, lastActAt = 0, useTrustedUsed = false, lastActTrusted = false, lastBtnDisabled = false, how = "";
+
+      function _imBtnDisabled(b) {
+        if (!b) return true;
+        try {
+          if (b.disabled === true || b.getAttribute("disabled") != null) return true;
+          const ad = String(b.getAttribute("aria-disabled") || "").toLowerCase();
+          if (ad === "true") return true;
+          const cls = String(b.className || "");
+          if (/(^|\s)(disabled|is-disabled|ant-btn-disabled|el-button--disabled|btn-disabled)(\s|$)/.test(cls)) return true;
+        } catch (_) {}
+        return false;
+      }
+      async function imTrustedAct(msgObj) {
+        if (!useTrustedInput || !_imTabId) return false;
+        try {
+          if (!chrome || !chrome.runtime || !chrome.runtime.sendMessage) return false;
+          const r = await chrome.runtime.sendMessage(Object.assign({ type: "imTrustedAct", tab_id: _imTabId }, msgObj));
+          return !!(r && r.ok && r.trusted);
+        } catch (_) { return false; }
+      }
+      function _absPointInPage(targetEl) {
+        try {
+          const r = targetEl.getBoundingClientRect();
+          if (!r || (r.width <= 0 && r.height <= 0)) return null;
+          let x = r.left + r.width / 2, y = r.top + r.height / 2;
+          let win = targetEl.ownerDocument && targetEl.ownerDocument.defaultView ? targetEl.ownerDocument.defaultView : window;
+          let guard = 0;
+          while (win && win !== win.top && guard < 10) {
+            const fe = win.frameElement;
+            if (!fe) break;
+            const fr = fe.getBoundingClientRect();
+            x += fr.left + (Number(fe.clientLeft) || 0);
+            y += fr.top + (Number(fe.clientTop) || 0);
+            win = win.parent; guard++;
+          }
+          return { x: Math.round(x), y: Math.round(y) };
+        } catch (_) { return null; }
+      }
+      async function doClickTrusted(btnEl) {
+        let okT = false;
+        const pt = _absPointInPage(btnEl);
+        if (pt && pt.x > 0 && pt.y > 0) {
+          okT = await imTrustedAct({ action: "click", x: pt.x, y: pt.y });
+        }
+        if (!okT) {
+          try { firePointerClick(btnEl); } catch (_) {}
+        }
+        return okT;
+      }
+      async function doEnterTrusted(inputEl) {
+        try { inputEl.focus(); } catch (_) {}
+        const okT = await imTrustedAct({ action: "key", key: "Enter" });
+        if (!okT) {
+          try { fireEnterKey(inputEl); } catch (_) {}
+        }
+        return okT;
+      }
+
+      // 5a) 人工复制模式（「复制草稿→粘贴到目标 IM 客户端」页面）：绝不把复制按钮当成发送按钮并谎报未发送/超时
+      const btnSelFirst = sendBtnSel ? qs(doc2, sendBtnSel) : null;
+      const btnTxtFirst = btnSelFirst ? String(btnSelFirst.innerText || btnSelFirst.textContent || "").trim() : "";
+      const manualCopyMode = String(inputCfg.sendMode || "").toLowerCase() === "manual_copy" || inputCfg.copyOnly === true
+        || (typeof inputCfg.send !== "string" && /复制/.test(btnTxtFirst) && !/发送/.test(btnTxtFirst))
+        || (sendBtnSel && /复制/.test(btnTxtFirst) && !/发送/.test(btnTxtFirst));
+      if (manualCopyMode) {
+        await imActWrite(jobId, { ts: 0, state: "not_sent", manual_copy: true, updated: Date.now() });
+        if (btnSelFirst && !_imBtnDisabled(btnSelFirst)) {
+          if (await isImCancelled(jobId)) return cancelBefore();
+          try { firePointerClick(btnSelFirst); } catch (_) {}
+          return {
+            ok: true, manual_copy: true, peer_key: peerKey, message_id: null, spec_id: spec.id, spec_version: spec.version || 1,
+            how: "copy_button",
+            receipt: { state: "copied", text_hash: th, chars: text.length, at: Math.floor(Date.now() / 1000), message_id: null, preview, evidence: "manual_copy_button_clicked" }
+          };
+        }
+        return {
+          ok: false, manual_copy: true, error: "E_COPY_BUTTON_UNAVAILABLE", code: "E_COPY_BUTTON_UNAVAILABLE", error_code: "E_COPY_BUTTON_UNAVAILABLE",
+          message: "copy button unavailable; text remains in draft box", retryable: false, unknown: false, peer_key: peerKey,
+          receipt: { state: "typed", text_hash: th, chars: text.length, at: Math.floor(Date.now() / 1000), message_id: null, preview,
+                     evidence: btnSelFirst ? "copy_button_disabled" : "copy_button_not_found" }
+        };
+      }
+
       await imActWrite(jobId, { ts: Date.now(), state: "sending", peer_key: peerKey, text_hash: th, chars: text.length, env_id: envId });
 
-      // 5b) 派发发送动作（不可信 DOM 事件：pointer/mouse/click 或 Enter 键盘序列）
-      const sendBtnSel = inputCfg.sendButton || ((typeof inputCfg.send === "string" && inputCfg.send.indexOf("button:") === 0) ? inputCfg.send.slice(7) : "");
-      let how = "";
       if (sendBtnSel) {
         const btn = qs(doc2, sendBtnSel);
         if (!btn) {
@@ -960,11 +1059,17 @@
           return { ok: false, error: "E_SEND_BUTTON_NOT_FOUND", code: "E_SEND_BUTTON_NOT_FOUND", retryable: false };
         }
         how = "button";
-        firePointerClick(btn);
+        if (_imBtnDisabled(btn)) {
+          // 按钮当前禁用（防抖/附件上传中等）：不点禁用按钮，交给确认窗口在按钮变可用时再点
+          lastBtnDisabled = true;
+        } else {
+          lastActTrusted = await doClickTrusted(btn);
+          clickCount = 1; lastActAt = Date.now(); useTrustedUsed = lastActTrusted;
+        }
       } else {
         how = "enter";
-        try { el.focus(); } catch (_) {}
-        fireEnterKey(el);
+        lastActTrusted = await doEnterTrusted(el);
+        clickCount = 1; lastActAt = Date.now(); useTrustedUsed = lastActTrusted;
       }
 
       // 6) 确认窗口（不靠单一固定 sleep：检查新出现/多出来的我方气泡文本归一化一致，且稳定 stableMs）
@@ -974,6 +1079,8 @@
       const timeoutMs = Math.max(500, Math.min(12000, Number(payload.confirm_timeout_ms) || Number(confirmCfg.timeoutMs) || 8000));
       const deadline = Date.now() + timeoutMs;
       let firstSeenAt = 0, firstSeenMid = "";
+      const maxActs = payload.commit_only ? 2 : Math.max(1, Math.min(4, Number(inputCfg.maxActs != null ? inputCfg.maxActs : 3)));
+      let stoppedComposerChange = false;
 
       const cancelledAfter = async (evidence) => {
         const resObj = {
@@ -1031,19 +1138,50 @@
         } else {
           firstSeenAt = 0; firstSeenMid = "";
         }
+        // BP_STUCK_GUARD_V1：确认窗口内受控重试（只在「文字仍原样留在输入框且没有新气泡」时重试点发送；文字变了立即停手）
+        if (clickCount < maxActs && (Date.now() - lastActAt) >= 1400) {
+          const curNow = normComposer(composerVal(el));
+          if (curNow !== targetInputNorm) {
+            stoppedComposerChange = true;
+            break;
+          }
+          if (sendBtnSel) {
+            const btnR = qs(doc2, sendBtnSel);
+            if (btnR) {
+              lastBtnDisabled = _imBtnDisabled(btnR);
+              if (!lastBtnDisabled) {
+                lastActTrusted = await doClickTrusted(btnR);
+                clickCount++; lastActAt = Date.now(); useTrustedUsed = useTrustedUsed || lastActTrusted;
+              } else {
+                lastActAt = Date.now() - 600;
+              }
+            }
+          } else if (inputCfg.retryEnter !== false && !payload.commit_only) {
+            lastActTrusted = await doEnterTrusted(el);
+            clickCount++; lastActAt = Date.now(); useTrustedUsed = useTrustedUsed || lastActTrusted;
+          }
+        }
         await spinUntil(180, null);
       }
 
-      // 超时：区分「文字还在输入框（未发）」typed 与「找不到新气泡（可能已发）」unknown
+      // 超时：区分「文字还在输入框（未发）」typed 与「找不到新气泡（可能已发）」unknown（BP_STUCK_GUARD_V1 补充按钮禁用/零点击证据）
       const curVal2 = normComposer(composerVal(el));
       const typedOnly = strategy !== "composer_cleared" && curVal2 !== "" && curVal2 === targetInputNorm;
+      const btnFinalDisabled = sendBtnSel ? _imBtnDisabled(qs(doc2, sendBtnSel)) : false;
       const rcState = typedOnly ? "typed" : "unknown";
       const errCode = typedOnly ? "E_SEND_TYPED_NOT_SENT" : "E_UNKNOWN";
+      const evBase = typedOnly
+        ? (btnFinalDisabled || lastBtnDisabled ? "composer_still_contains_text_button_disabled" : (clickCount === 0 ? "composer_still_contains_text_not_clicked" : "composer_still_contains_text"))
+        : (stoppedComposerChange ? "composer_cleared_but_no_outgoing_bubble" : "confirm_timeout_no_matching_outgoing");
       const resObj = {
-        ok: false, error: errCode, code: errCode, error_code: errCode, message: "send confirm timeout",
+        ok: false, error: errCode, code: errCode, error_code: errCode,
+        message: typedOnly
+          ? (btnFinalDisabled ? "send button still disabled; text left in composer" : "send confirm timeout: text still in composer")
+          : "send confirm timeout",
         retryable: false, unknown: !typedOnly, peer_key: peerKey,
+        click_count: clickCount, button_disabled: btnFinalDisabled, trusted_used: useTrustedUsed,
         receipt: { state: rcState, text_hash: th, chars: text.length, at: Math.floor(Date.now() / 1000), message_id: null, preview,
-                   evidence: typedOnly ? "composer_still_contains_text" : "confirm_timeout_no_matching_outgoing" }
+                   evidence: evBase }
       };
       await imActWrite(jobId, { state: "done", ok: false, result: resObj });
       return resObj;

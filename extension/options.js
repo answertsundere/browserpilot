@@ -3,7 +3,7 @@
   const $ = (s) => document.querySelector(s);
   const RC = window.__RUNTIME_CFG || { edition: "open", brandName: "ReplayPilot", defaultDash: "http://127.0.0.1:18765", enableFleet: false };
   const PROFILE = window.__AGENT_PROFILE || { edition: RC.edition || "open", brandName: RC.brandName || "ReplayPilot", defaultDash: RC.defaultDash || "http://127.0.0.1:18765" };
-  const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "", inputBackend: "auto", stealthDomainsExtra: "", hardCooldownMin: 20, quotaPerMin: 180, cdpIdleSec: 25, sycmExtremeStealth: false, flywheelEnabled: true, flywheelAutoProbe: true, flywheelDomains: "", flywheelNodeLabel: "", envLabel: "", envTags: "", envMode: "" };
+  const DEF = { dash: PROFILE.defaultDash || RC.defaultDash || "http://127.0.0.1:18765", token: "", clientId: "", operatorName: "", safetyMode: "auto", readonlyDomains: "", inputBackend: "auto", stealthDomainsExtra: "", hardCooldownMin: 20, quotaPerMin: 180, cdpIdleSec: 25, siteExtremeStealth: false, flywheelEnabled: true, flywheelAutoProbe: true, flywheelDomains: "", flywheelNodeLabel: "", envLabel: "", envTags: "", envMode: "" };
   const THEME = window.__agentTheme;
 
   document.title = (PROFILE.brandFull || PROFILE.brandName || "ReplayPilot") + " · 设置";
@@ -161,8 +161,8 @@
       $("#hard-cooldown-min").value = s.hardCooldownMin || 20;
       $("#quota-per-min").value = s.quotaPerMin || 180;
       $("#cdp-idle-sec").value = s.cdpIdleSec || 25;
-      $("#sycm-extreme-stealth").checked = !!s.sycmExtremeStealth;
-      if (RC.enableSycm) $("#exec-sycm-box").style.display = "";
+      $("#site-extreme-stealth").checked = !!s.siteExtremeStealth;
+      if (RC.enableSitePanel) $("#exec-site-box").style.display = "";
     }
   });
 
@@ -198,7 +198,7 @@
         inputBackend: $("#input-backend").value || "auto",
         stealthDomainsExtra: $("#stealth-domains-extra").value || "",
         hardCooldownMin: mm, quotaPerMin: qp, cdpIdleSec: ci,
-        sycmExtremeStealth: !!$("#sycm-extreme-stealth").checked
+        siteExtremeStealth: !!$("#site-extreme-stealth").checked
       };
       chrome.storage.local.set(val, () => {
         $("#exec-msg").textContent = "已保存并即时生效";

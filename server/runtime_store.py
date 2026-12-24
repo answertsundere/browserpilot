@@ -644,6 +644,15 @@ def idem_lookup(key):
     return dict(r) if r else None
 
 
+def idem_by_job(job_id):
+    """v0.38.1：按 job_id 取幂等行（账本终态但幂等行仍 inflight/unknown 时，对账接口用它收尾）。"""
+    if not job_id:
+        return None
+    with _tx() as c:
+        r = c.execute("SELECT * FROM idempotency WHERE job_id=? ORDER BY created DESC LIMIT 1", (job_id,)).fetchone()
+    return dict(r) if r else None
+
+
 def receipt_state(res):
     """Normalize SendReceipt which may arrive as a dict {state:...} (SPEC-003) or a bare state string (legacy)."""
     r = res.get("receipt") if isinstance(res, dict) else None
@@ -660,7 +669,7 @@ def idem_finish(key, job_id, result, ok):
     if key is None:
         return
     now = time.time()
-    status = "done" if ok else ("unknown" if receipt_state(result) in ("unknown", "typed") else "failed")
+    status = "done" if ok else ("unknown" if receipt_state(result) == "unknown" else "failed")
     with _tx() as c:
         c.execute("UPDATE idempotency SET status=?, result_json=?, expires_at=? WHERE env_id=? AND account_id=? AND operation=? AND peer_id=? AND dedupe_key=? AND job_id=?",
                   (status, json.dumps(_idem_trim(result), ensure_ascii=False, default=str)[:60000] if status in ("done", "failed") else None,
@@ -750,11 +759,61 @@ def is_write_op(op):
 def idem_finish_by_job(job_id, result, ok):
     """Finish the idempotency row that belongs to job_id (used when the five-tuple itself is no longer in memory)."""
     now = time.time()
-    status = "done" if ok else ("unknown" if receipt_state(result) in ("unknown", "typed") else "failed")
+    status = "done" if ok else ("unknown" if receipt_state(result) == "unknown" else "failed")
     with _tx() as c:
         c.execute("UPDATE idempotency SET status=?, result_json=?, expires_at=? WHERE job_id=? AND status IN ('inflight','unknown')",
                   (status, json.dumps(_idem_trim(result), ensure_ascii=False, default=str)[:60000] if status in ("done", "failed") else None,
                    now + IDEM_TTL_S if status in ("done", "failed") else None, job_id))
+
+
+def idem_release(key):
+    """v0.38.0：释放一个已经结束（done/failed）的幂等行，让同参写操作可以重新发起；inflight/unknown 行不动。"""
+    if key is None:
+        return False
+    with _tx() as c:
+        cur = c.execute("DELETE FROM idempotency WHERE env_id=? AND account_id=? AND operation=? AND peer_id=? AND dedupe_key=? AND status IN ('done','failed')", key)
+        return bool(cur.rowcount > 0)
+
+
+def step_reconcile(job_id, final, result=None, note=""):
+    """v0.38.0 人工对账：把账本里 unknown 的步骤裁定为 confirmed / completed / failed / cancelled，
+    并同步结束其幂等行（confirmed/completed → done；failed/cancelled → failed；均带 TTL，之后同参可重发）。
+    v0.38.1：账本已是终态但幂等行仍卡在 inflight/unknown（扩展已回传、中心落账，但幂等行收尾失败）时，允许只收尾幂等行。"""
+    final = str(final or "").strip().lower()
+    if final not in ("confirmed", "completed", "failed", "cancelled"):
+        return {"ok": False, "error": "E_RECONCILE_FINAL", "message": "final 只能是 confirmed / completed / failed / cancelled"}
+    st = step_get(job_id)
+    if not st:
+        return {"ok": False, "error": "E_STEP_UNKNOWN", "message": "步骤不存在"}
+    if st.get("status") != "unknown":
+        # 账本已有终态：只能按账本终态收尾幂等行，调用方给的 final 必须与账本一致（防止把 confirmed 改口成 cancelled）
+        ledger_final = str(st.get("status"))
+        if ledger_final not in ("confirmed", "completed", "failed", "cancelled"):
+            return {"ok": False, "error": "E_RECONCILE_STATE", "message": "步骤当前状态为 %s，只有 unknown 需要对账" % ledger_final}
+        row = idem_by_job(job_id)
+        if row is None or str(row.get("status") or "") not in ("inflight", "unknown"):
+            return {"ok": False, "error": "E_RECONCILE_STATE", "message": "步骤当前状态为 %s，只有 unknown 需要对账" % ledger_final}
+        if final != ledger_final:
+            return {"ok": False, "error": "E_RECONCILE_FINAL_MISMATCH", "message": "账本终态为 %s，不能改口为 %s；请按 %s 收尾" % (ledger_final, final, ledger_final)}
+        idem_finish_by_job(job_id, {"ok": final in ("confirmed", "completed"), "error": None if final in ("confirmed", "completed") else ("reconciled:%s" % final), "reconciled": True}, final in ("confirmed", "completed"))
+        try:
+            env_event(st.get("env_id"), "reconciled", job_id=job_id, final=final, note="idem-only " + str(note)[:180])
+        except Exception:
+            pass
+        return {"ok": True, "job_id": job_id, "prev_status": ledger_final, "final": final, "idem_only": True}
+    ok = final in ("confirmed", "completed")
+    res = dict(result) if isinstance(result, dict) else {}
+    res.setdefault("ok", ok)
+    res.setdefault("error", None if ok else ("reconciled:%s" % final))
+    res["reconciled"] = True
+    res["reconcile_note"] = str(note or "")[:200]
+    prev = step_transition(job_id, final, result=res, reason="reconcile")
+    idem_finish_by_job(job_id, res, ok)
+    try:
+        env_event(st.get("env_id"), "reconciled", job_id=job_id, final=final, note=str(note)[:200])
+    except Exception:
+        pass
+    return {"ok": True, "job_id": job_id, "prev_status": prev, "final": final}
 
 
 def list_steps(status=None, env_id=None, limit=50):

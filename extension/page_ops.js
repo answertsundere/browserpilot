@@ -1666,6 +1666,24 @@
       if (elTy.isContentEditable) outType.text_ok = sVal ? txtEnd.indexOf(sVal.slice(0, Math.min(20, sVal.length))) >= 0 : true;
       else outType.value_ok = txtEnd === sVal;
       outType.len = txtEnd.length;
+      // BP_STUCK_GUARD_V1 BEGIN —— 区分「提交后已清空（已发出）」与「提交后仍残留（卡在输入框未点发送）」
+      outType.submit = !!e;
+      if (e) {
+        const _remTrim = txtEnd.replace(/\s+/g, "").length;
+        const _wantLen = String(sVal || "").trim().length;
+        if (!isPassTy && _remTrim === 0) {
+          outType.submitted = true;
+          outType.unsubmitted = false;
+        } else if (_remTrim >= Math.min(_wantLen, 4) || outType.value_ok === true || outType.text_ok === true) {
+          outType.submitted = false;
+          outType.unsubmitted = true;
+          outType.warning = "文字已填入输入框，但按 Enter 后输入框内仍有残留文字，消息尚未确认发出。请检查发送按钮（如 button[type=submit] 或页面发送按钮）并点击发送。";
+        } else {
+          outType.submitted = null;
+          outType.unsubmitted = false;
+        }
+      }
+      // BP_STUCK_GUARD_V1 END
       return outType;
     }
     if (op === "scroll") {
@@ -2013,6 +2031,7 @@
       // 0.20.0 通用结构化抽取：表格（含分离表头/表体 SPA 表格与 role=table/grid）+ 指标卡（KPI / KV）
       const spec = (a && typeof a === "object") ? a : {};
       const maxTables = Math.max(1, Math.min(Number(spec.max_tables) || 5, 10));
+      const tableOffset = Math.max(0, Math.min(Number(spec.table_offset) || 0, 500));
       const maxRows = Math.max(1, Math.min(Number(spec.max_rows) || 60, 200));
       const maxMetrics = Math.max(1, Math.min(Number(spec.max_metrics) || 40, 100));
       const clean = (s, lim) => String(s || "").replace(/\s+/g, " ").trim().slice(0, lim || 120);
@@ -2074,7 +2093,7 @@
           if (!headers.length && !rows.length) continue;
           if (rows.length === 0 && headers.length < 2) continue;
           tablesTotal++;
-          if (tables.length < maxTables) {
+          if (tablesTotal > tableOffset && tables.length < maxTables) {   // v0.38.2：table_offset 跳过前 N 张表（翻到后面的表）
             tables.push({ caption, headers: headers.slice(0, 30), rows: rows.slice(0, maxRows).map((r) => r.slice(0, 30)), total_rows: rows.length });
           }
         }
@@ -2277,7 +2296,7 @@
         }
       }
 
-      return { ok: true, title: document.title, url: location.href, tables, tables_total: tablesTotal, kv_metrics: kv.slice(0, maxMetrics), option_groups: optionGroups, price_hints: priceHints.slice(0, 10), pagination };
+      return { ok: true, title: document.title, url: location.href, tables, tables_total: tablesTotal, table_offset: tableOffset || undefined, kv_metrics: kv.slice(0, maxMetrics), option_groups: optionGroups, price_hints: priceHints.slice(0, 10), pagination };
     }
     if (op === "page_html") {
       // 0.15.0 自进化：失败时取页面 HTML（去密码框 value），由服务端脱敏后落盘成回归夹具；

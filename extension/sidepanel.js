@@ -58,6 +58,7 @@
   const SAFETY_LABELS = { auto: "全自动", confirm: "需确认", readonly: "只读" };
   let convId = newConv();
   let busy = false;
+  let turnUnfinishedReason = "";
   let curCtrl = null;
   let lastUserPrompt = "";
   let telTotal = { model: 0, obs: 0, act: 0, wait: 0, steps: 0 };
@@ -676,14 +677,351 @@
       img.src = url;
     } catch (_) {}
   }
+  // ---------------------------------------------------------------- 网页工作室卡片内嵌控制台（v0.39.0）
+  const _studioCards = {};      // aid -> 卡片记录（复用卡片与实时状态）
+  const _autoOpenedArt = new Set();
+  let _artReqSeq = 0;
+  const _artPending = {};
+
+  function _sendToCardFrame(rec, cmdObj, timeoutMs = 240000) {
+    return new Promise((resolve) => {
+      if (!rec || !rec.fr || !rec.fr.contentWindow) { resolve({ ok: false, error: "预览尚未就绪" }); return; }
+      const reqId = "sp" + (++_artReqSeq) + "_" + Math.random().toString(36).slice(2, 6);
+      const timer = setTimeout(() => {
+        if (!_artPending[reqId]) return;
+        delete _artPending[reqId];
+        resolve({ ok: false, error: "操作超时（" + Math.round(timeoutMs / 1000) + "s）" });
+      }, timeoutMs);
+      _artPending[reqId] = { rec, resolve, timer };
+      try {
+        rec.fr.contentWindow.postMessage(Object.assign({ ns: "yh-studio", type: "cmd", reqId }, cmdObj), "*");
+      } catch (e) {
+        clearTimeout(timer);
+        delete _artPending[reqId];
+        resolve({ ok: false, error: String((e && e.message) || e) });
+      }
+    });
+  }
+
+  function _studioLog(rec, text, cls) {
+    if (!rec || !rec.logEl) return;
+    rec.logEl.hidden = false;
+    const d = document.createElement("div");
+    d.className = "asl " + (cls || "");
+    d.textContent = String(text || "").slice(0, 220);
+    rec.logEl.appendChild(d);
+    while (rec.logEl.children.length > 40) rec.logEl.removeChild(rec.logEl.firstChild);
+    rec.logEl.scrollTop = rec.logEl.scrollHeight;
+  }
+
+  function _renderStudioTests(rec, rp) {
+    if (!rec || !rec.testEl || !rp) return;
+    rec.testEl.hidden = false;
+    rec.testEl.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "art-st-sum " + (rp.all_pass ? "ok" : "warn");
+    head.textContent = (rp.summary || ("通过 " + rp.passed + "/" + rp.total));
+    rec.testEl.appendChild(head);
+    (rp.tests || []).forEach((t) => {
+      const row = document.createElement("div");
+      row.className = "art-st-ti " + (t.pass ? "ok" : "bad");
+      row.textContent = (t.pass ? "✓ " : "✗ ") + (t.name || t.kind || "测试") + (t.reason && !t.pass ? "" : "");
+      row.title = t.reason || "";
+      if (!t.pass && t.reason) {
+        const rs = document.createElement("div");
+        rs.className = "art-st-rs";
+        rs.textContent = t.reason;
+        row.appendChild(rs);
+      }
+      rec.testEl.appendChild(row);
+    });
+  }
+
+  function onStudioCardEvent(rec, ev) {
+    if (!rec || !ev) return;
+    if (ev.version) {
+      rec.version = ev.version;
+      rec.vEl.textContent = "v" + ev.version;
+    }
+    if (ev.kind === "ready") {
+      rec.ready = true;
+      if (rec.pendingAfterReady) {
+        const fn = rec.pendingAfterReady;
+        rec.pendingAfterReady = null;
+        setTimeout(fn, 120);
+      }
+      rec.stEl.textContent = "工作室已连接 · v" + (ev.version || rec.version);
+    } else if (ev.kind === "log" || ev.kind === "task" || ev.kind === "ok" || ev.kind === "fail" || ev.kind === "saved" || ev.kind === "manual" || ev.kind === "pick" || ev.kind === "manual_start" || ev.kind === "round" || ev.kind === "phase" || ev.kind === "repair" || ev.kind === "merge" || ev.kind === "draft_save" || ev.kind === "error") {
+      if (ev.text) {
+        rec.stEl.textContent = String(ev.text).slice(0, 90);
+        _studioLog(rec, ev.text, ev.kind === "fail" || ev.kind === "error" ? "bad" : (ev.kind === "ok" || ev.kind === "saved" ? "ok" : ""));
+      }
+    } else if (ev.kind === "plan") {
+      rec.stEl.textContent = "AI 方案：" + String(ev.summary || "").slice(0, 40);
+      _studioLog(rec, "方案（" + (ev.roles || []).length + " 光标 / " + (ev.testCount || 0) + " 测试）：" + (ev.summary || ""), "hi");
+    } else if (ev.kind === "selection" && ev.item) {
+      const list = Array.isArray(ev.selections) ? ev.selections : [ev.item];
+      rec.chipsEl.innerHTML = "";
+      list.forEach((it, idx) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "art-chip";
+        chip.textContent = "🎯 " + (it.text || it.tag || it.selector).slice(0, 14) + " ×";
+        chip.title = it.selector + "（点击从上下文移除）";
+        chip.addEventListener("click", () => {
+          const next = list.filter((_, j) => j !== idx);
+          rec.chipsEl.innerHTML = "";
+          _sendToCardFrame(rec, { cmd: "clearSelection" }, 5000);
+          next.forEach((x) => {
+            // 简化：逐个移除由下方重设
+          });
+          if (next.length) _sendToCardFrame(rec, { cmd: "setSelectionList", selections: next }, 5000).then(() => {
+            next.forEach((nIt) => addChipOnly(rec, nIt));
+          });
+        });
+        rec.chipsEl.appendChild(chip);
+      });
+      rec.chipsEl.hidden = !list.length;
+      rec.stEl.textContent = "已选中 " + list.length + " 个元素，输入修改要求后点「发送修改」";
+    } else if (ev.kind === "test_report" && ev.report) {
+      _renderStudioTests(rec, ev.report);
+    } else if (ev.kind === "done") {
+      rec.busy = false;
+      rec.bGo.disabled = false;
+      rec.bGo.textContent = "发送修改";
+      const r = ev.report || {};
+      const tp = r.test_report || ev.test_report || null;
+      rec.stEl.textContent = (ev.ok ? "✅ " : "⚠ ") + (r.summary || (ev.ok ? "修改完成" : (ev.error || "未完成"))) + " · v" + rec.version;
+      if (tp) _renderStudioTests(rec, tp);
+      if (ev.ok) loadCardFrameHtml(rec, true);
+      // 通知该会话若已打开大舞台，也同步版本展示
+      if (rec.isAutoOpenedTab && rec.tabId) { /* tab 内控制器自己更新 */ }
+    } else if (ev.kind === "external_update") {
+      rec.stEl.textContent = "检测到新版本 v" + (ev.to_version || ev.version) + "，已自动刷新预览";
+      loadCardFrameHtml(rec, true);
+    }
+  }
+
+  function addChipOnly(rec, it) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "art-chip";
+    chip.textContent = "🎯 " + (it.text || it.tag || it.selector || "元素").slice(0, 14) + " ×";
+    chip.title = it.selector || "";
+    chip.addEventListener("click", () => { _sendToCardFrame(rec, { cmd: "removeSelection", selector: it.selector }, 5000); chip.remove(); });
+    rec.chipsEl.appendChild(chip);
+    rec.chipsEl.hidden = false;
+  }
+
+  window.addEventListener("message", (ev) => {
+    const d = ev.data;
+    if (!d || d.ns !== "yh-studio" || d.type !== "apiReq" || !d.reqId) return;
+    let isOurs = false;
+    for (const k of Object.keys(_studioCards)) { const r = _studioCards[k]; if (r.fr && r.fr.contentWindow === ev.source) { isOurs = true; break; } }
+    if (!isOurs) return;
+    const path = String(d.path || "");
+    const reply = (obj) => { try { ev.source.postMessage(Object.assign({ ns: "yh-studio", type: "apiResp", reqId: d.reqId }, obj), "*"); } catch (_) {} };
+    if (path.indexOf("/api/ext/") !== 0) { reply({ status: 403, text: "", data: { ok: false, error: "forbidden_path" } }); return; }
+    const init = { method: d.method || "GET", headers: hdr(), cache: "no-store" };
+    if (d.body !== undefined && init.method !== "GET") init.body = typeof d.body === "string" ? d.body : JSON.stringify(d.body);
+    fetch(api(path), init).then(async (resp) => {
+      const text = await resp.text();
+      let data = null; try { data = JSON.parse(text); } catch (_) {}
+      reply({ status: resp.status, text, data });
+    }).catch((e) => reply({ status: 0, text: "", data: { ok: false, error: String((e && e.message) || e) } }));
+  });
+  window.addEventListener("message", (ev) => {
+    const d = ev.data;
+    if (!d || d.ns !== "yh-studio" || d.type !== "swReq" || !d.reqId) return;
+    let isOurs = false;
+    for (const k of Object.keys(_studioCards)) { const r = _studioCards[k]; if (r.fr && r.fr.contentWindow === ev.source) { isOurs = true; break; } }
+    if (!isOurs) return;
+    const replySw = (data) => { try { ev.source.postMessage({ ns: "yh-studio", type: "swResp", reqId: d.reqId, data }, "*"); } catch (_) {} };
+    try {
+      chrome.runtime.sendMessage(d.msg || {}, (resp) => {
+        const err = chrome.runtime.lastError;
+        replySw(err ? { ok: false, error: String(err.message || err) } : resp);
+      });
+    } catch (e) { replySw({ ok: false, error: String((e && e.message) || e) }); }
+  });
+  window.addEventListener("message", (ev) => {
+    const d = ev.data;
+    if (!d || d.ns !== "yh-studio") return;
+    if (d.type === "resp" && d.reqId && _artPending[d.reqId]) {
+      const p = _artPending[d.reqId];
+      if (ev.source !== p.rec.fr.contentWindow) return;
+      delete _artPending[d.reqId];
+      clearTimeout(p.timer);
+      p.resolve(d.result);
+      return;
+    }
+    if (d.type === "event" && d.event) {
+      for (const k of Object.keys(_studioCards)) {
+        const r = _studioCards[k];
+        if (r.fr && r.fr.contentWindow === ev.source) { onStudioCardEvent(r, d.event); return; }
+      }
+    }
+  });
+
+  async function loadCardFrameHtml(rec, forceReload) {
+    if (!rec || !rec.fr || !rec.art || !rec.art.url) return;
+    const seq = ++rec.loadSeq;
+    try {
+      const resp = await fetch(api(rec.art.url) + (api(rec.art.url).includes("?") ? "&" : "?") + "_t=" + Date.now(), { headers: hdr(), cache: "no-store" });
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const raw = await resp.text();
+      if (seq !== rec.loadSeq && !forceReload) return;
+      const doc = new DOMParser().parseFromString(raw, "text/html");
+      if (!doc.querySelector("base")) {
+        const base = doc.createElement("base");
+        const u = new URL(api(rec.art.url), location.href);
+        base.href = u.origin + "/";
+        doc.head.insertBefore(base, doc.head.firstChild);
+      }
+      if (!doc.querySelector('script[data-yh-studio-loader]')) {
+        const sc = doc.createElement("script");
+        sc.src = chrome.runtime.getURL("artifact_studio_page.js");
+        sc.setAttribute("data-yh-studio-loader", "1");
+        doc.body.appendChild(sc);
+      }
+      const html = "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
+      rec.vEl.textContent = "v" + (rec.version || 1);
+      fr_assign_srcdoc(rec.fr, html);
+    } catch (e) {
+      rec.stEl.textContent = "预览加载失败：" + String((e && e.message) || e).slice(0, 80);
+    }
+  }
+  function fr_assign_srcdoc(fr, html) {
+    // 若 srcdoc 相同但需强制刷新，先置空再下一拍写入
+    if (fr.srcdoc === html) {
+      fr.srcdoc = html;
+      try { fr.contentWindow.location.reload(); } catch (_) { fr.removeAttribute("srcdoc"); setTimeout(() => { fr.srcdoc = html; }, 40); }
+      return;
+    }
+    fr.srcdoc = html;
+  }
+
+  function buildStudioConsole(card, art, rec) {
+    const box = el('<div class="art-studio"><div class="art-st-bar"><span class="art-st-tag">🎬 工作室</span><span class="art-st-st"></span></div><textarea class="art-st-ta" rows="2" placeholder="说一句话修改网页，例如：把主按钮改成橙色渐变，并测试点击后数字+1"></textarea><div class="art-st-row"></div><div class="art-chips" hidden></div><div class="art-st-tests" hidden></div><div class="art-st-log" hidden></div><div class="art-st-vers" hidden></div></div>');
+    rec.stEl = box.querySelector(".art-st-st");
+    rec.taEl = box.querySelector(".art-st-ta");
+    rec.chipsEl = box.querySelector(".art-chips");
+    rec.testEl = box.querySelector(".art-st-tests");
+    rec.logEl = box.querySelector(".art-st-log");
+    rec.versEl = box.querySelector(".art-st-vers");
+    rec.stEl.textContent = "正在连接页面工作室…";
+    const row = box.querySelector(".art-st-row");
+    const ckMulti = el('<label class="art-ck" title="开启后 AI 拆成多个角色，多个彩色光标并行修改"><input type="checkbox" checked>多光标</label>');
+    const ckTrusted = el('<label class="art-ck" title="使用 CDP 真实鼠标事件测试（顶部出现调试条可 Esc 关闭）"><input type="checkbox">真实点击测试</label>');
+    const bPick = el('<button type="button" class="art-btn">🎯 点选</button>');
+    bPick.addEventListener("click", () => { _sendToCardFrame(rec, { cmd: "pick" }, 8000).then((r) => { if (r && !r.ok) rec.stEl.textContent = "点选未就绪：" + (r.error || ""); }); });
+    const bEdit = el('<button type="button" class="art-btn">✏️ 改字</button>');
+    bEdit.addEventListener("click", () => { _sendToCardFrame(rec, { cmd: "toggleManualEdit" }, 8000); });
+    const bRunTest = el('<button type="button" class="art-btn" title="不修改网页，仅测试页面按钮/布局/报错">▶ 测试</button>');
+    bRunTest.addEventListener("click", async () => {
+      rec.stEl.textContent = "正在运行页面测试…";
+      const r = await _sendToCardFrame(rec, { cmd: "runTests" }, 60000);
+      if (r && r.report) _renderStudioTests(rec, r.report);
+      else if (r && !r.ok) rec.stEl.textContent = "测试未运行：" + (r.error || "");
+    });
+    const bSave = el('<button type="button" class="art-btn" title="立即保存为新版本">💾</button>');
+    bSave.addEventListener("click", () => _sendToCardFrame(rec, { cmd: "save", note: "侧栏手动保存" }, 45000));
+    const bGo = el('<button type="button" class="art-btn pri bGo">发送修改</button>');
+    bGo.addEventListener("click", async () => {
+      const ins = rec.taEl.value.trim();
+      if (!ins) { rec.taEl.focus(); return; }
+      if (rec.busy) return;
+      rec.busy = true;
+      rec.bGo.disabled = true;
+      rec.bGo.textContent = "执行中…";
+      rec.stEl.textContent = "已发送给工作室，正在规划与修改…";
+      rec.logEl.innerHTML = "";
+      _studioLog(rec, "你：" + ins, "hi");
+      const r = await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve({ ok: false, error: "运行超时（可在大舞台继续查看）" }), 460000);
+        try {
+          chrome.runtime.sendMessage({
+            type: "studioRunOnTab", artifactId: rec.art.id,
+            payload: {
+              cmd: "run", instruction: ins, wait: true,
+              multiCursor: ckMulti.querySelector("input").checked,
+              trustedTests: ckTrusted.querySelector("input").checked,
+            },
+          }, (resp) => {
+            clearTimeout(timer);
+            const err = chrome.runtime.lastError;
+            resolve(err ? { ok: false, error: String(err.message || err) } : resp);
+          });
+        } catch (e) { clearTimeout(timer); resolve({ ok: false, error: String((e && e.message) || e) }); }
+      });
+      rec.busy = false;
+      rec.bGo.disabled = false;
+      rec.bGo.textContent = "发送修改";
+      if (r && r.test_report) _renderStudioTests(rec, r.test_report);
+      rec.stEl.textContent = r && r.ok ? ("✅ 完成 · v" + (r.version || rec.version)) : ("⚠ " + ((r && (r.summary || r.error)) || "未完成，请查看日志"));
+    });
+    rec.bGo = bGo;
+    row.append(ckMulti, ckTrusted, bPick, bEdit, bRunTest, bSave, bGo);
+    return box;
+  }
+
+  function renderVersionList(rec) {
+    rec.versEl.hidden = false;
+    rec.versEl.innerHTML = '<div class="art-v-loading">加载中…</div>';
+    fetch(api("/api/ext/artifact/versions?id=" + rec.art.id), { headers: hdr() }).then((r) => r.json()).then((d) => {
+      rec.versEl.innerHTML = "";
+      if (!d || !d.ok || !Array.isArray(d.versions)) { rec.versEl.textContent = "无法加载版本历史"; return; }
+      d.versions.slice().reverse().forEach((v) => {
+        const row = el('<div class="art-v-row"><div class="art-v-meta"><b></b><span></span></div><button type="button" class="art-btn">回退</button></div>');
+        row.querySelector("b").textContent = "v" + v.version + (Number(v.version) === Number(d.current) ? "（当前）" : "");
+        row.querySelector("span").textContent = String(v.note || "").slice(0, 40);
+        const btn = row.querySelector("button");
+        if (Number(v.version) === Number(d.current)) btn.disabled = true;
+        btn.addEventListener("click", async () => {
+          btn.disabled = true; btn.textContent = "…";
+          try {
+            const rr = await fetch(api("/api/ext/artifact/rollback"), {
+              method: "POST", headers: hdr(),
+              body: JSON.stringify({ id: rec.art.id, target_version: v.version }),
+            }).then((x) => x.json());
+            if (rr && rr.ok) {
+              rec.version = rr.version;
+              rec.vEl.textContent = "v" + rr.version;
+              renderVersionList(rec);
+              loadCardFrameHtml(rec, true);
+            } else { btn.textContent = "失败"; btn.disabled = false; }
+          } catch (_) { btn.textContent = "失败"; btn.disabled = false; }
+        });
+        rec.versEl.appendChild(row);
+      });
+    }).catch(() => { rec.versEl.textContent = "版本历史请求失败"; });
+  }
   function renderArtifact(sh, art) {
     if (!art || typeof art !== "object") return;
     let wrap = sh.root.querySelector(".art-wrap");
     if (!wrap) { wrap = el('<div class="art-wrap"></div>'); sh.root.insertBefore(wrap, sh.foot); }
     const kind = String(art.kind || "html");
     const kindLabel = kind === "chart" ? "图表" : kind === "excel" ? "Excel" : kind === "report" ? "报表" : "HTML";
-    const card = el(`<div class="art-card ${esc(kind)}"><div class="art-hd"><div class="art-hd-l"><span class="art-badge">${esc(kindLabel)}</span><span class="art-title"></span></div></div><div class="art-body"></div><div class="art-acts"></div></div>`);
-    const titleEl = card.querySelector(".art-title"), bodyEl = card.querySelector(".art-body"), actsEl = card.querySelector(".art-acts");
+    const aid = String(art.id || "");
+    const isHtmlKind = kind !== "chart" && kind !== "excel" && !!art.url;
+
+    // 同一 aid 的卡片已存在 → 原地复用并移动到新气泡容器，更新版本与预览，不重复 append、不闪动（v0.39.0）
+    if (isHtmlKind && aid && _studioCards[aid] && _studioCards[aid].card && _studioCards[aid].card.isConnected) {
+      const rec = _studioCards[aid];
+      rec.rootEl = sh.root;
+      if (rec.card.parentElement !== wrap) wrap.appendChild(rec.card);
+      rec.art = Object.assign({}, rec.art, art);
+      rec.titleEl.textContent = rec.art.title || kindLabel;
+      if (art.version) rec.version = Number(art.version);
+      rec.vEl.textContent = "v" + (rec.version || 1);
+      rec.metaEl.textContent = `v${rec.version || 1} · ` + (rec.art.bytes ? (rec.art.bytes / 1024).toFixed(1) + " KB · " : "") + "可实时改字 / 点选 / 一句话修改";
+      if (!rec.busy) loadCardFrameHtml(rec, false);
+      emitArtifactAutoOpen(rec.art);
+      return;
+    }
+
+    const card = el(`<div class="art-card ${esc(kind)}"><div class="art-hd"><div class="art-hd-l"><span class="art-badge">${esc(kindLabel)}</span><span class="art-title"></span></div><div class="art-hd-r"></div></div><div class="art-body"></div><div class="art-acts"></div></div>`);
+    const titleEl = card.querySelector(".art-title"), bodyEl = card.querySelector(".art-body"), actsEl = card.querySelector(".art-acts"), hdR = card.querySelector(".art-hd-r");
     titleEl.textContent = art.title || kindLabel;
     titleEl.title = art.title || "";
     const fbase = String(art.filename_base || art.id || kind).replace(/[\\/:*?"<>|]+/g, "_");
@@ -734,38 +1072,93 @@
       bCsv.addEventListener("click", () => art.csv_url && downloadArtifact(art.csv_url, fbase + ".csv"));
       actsEl.append(bXlsx, bCsv);
     } else {
+      // HTML / 报表：侧栏内直接展开可见 + 内嵌工作室控制台 + 版本徽标 + 多方案对比/历史（v0.39.0）
+      const vPill = el('<span class="art-ver-pill">v' + (art.version || 1) + '</span>');
+      hdR.appendChild(vPill);
+      const autoBtn = el('<button type="button" class="art-btn art-auto-btn" title="新生成网页时自动在浏览器打开工作室大舞台">自动打开</button>');
+      hdR.appendChild(autoBtn);
       const meta = el('<div class="art-meta"></div>');
-      const bits = [];
-      if (art.kpi_count) bits.push(`${art.kpi_count} 项 KPI`);
-      if (art.chart_count) bits.push(`${art.chart_count} 张图表`);
-      if (art.table_count) bits.push(`${art.table_count} 张表格`);
-      if (art.bytes) bits.push((art.bytes / 1024).toFixed(1) + " KB");
-      meta.textContent = bits.join(" · ") || "独立交互式 HTML 交付物";
+      meta.textContent = `v${art.version || 1} · ` + (art.bytes ? (art.bytes / 1024).toFixed(1) + " KB · " : "") + "可实时改字 / 点选 / 一句话修改";
       bodyEl.appendChild(meta);
-      const fr = el('<iframe class="art-frame" sandbox="allow-scripts" hidden></iframe>');
-      if (art.preview_html) fr.srcdoc = art.preview_html;
+      const fr = el('<iframe class="art-frame studio" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"></iframe>');
+      fr.name = "yh-studio-embed:" + aid;
       bodyEl.appendChild(fr);
-      const bPrev = el('<button type="button" class="art-btn pri">预览</button>');
+
+      const rec = { art, card, rootEl: sh.root, fr, titleEl, metaEl: meta, vEl: vPill, autoBtn, version: Number(art.version || 1), loadSeq: 0, ready: false, busy: false, isAutoOpenedTab: false };
+      const studioBox = buildStudioConsole(card, art, rec);
+      bodyEl.appendChild(studioBox);
+
+      const bPrev = el('<button type="button" class="art-btn">收起预览</button>');
       bPrev.addEventListener("click", () => {
         const show = fr.hidden;
         fr.hidden = !show;
-        bPrev.textContent = show ? "收起预览" : "预览";
+        studioBox.hidden = !show;
+        bPrev.textContent = show ? "展开预览" : "收起预览";
       });
       actsEl.appendChild(bPrev);
-      if (art.url) {
-        const bOpen = el('<button type="button" class="art-btn">全屏打开 ↗</button>');
-        bOpen.addEventListener("click", () => { try { chrome.tabs.create({ url: api(art.url) }); } catch (_) { window.open(api(art.url), "_blank"); } });
-        actsEl.appendChild(bOpen);
-      }
+
+      const bStage = el('<button type="button" class="art-btn pri">打开工作室 ↗</button>');
+      bStage.addEventListener("click", async () => {
+        try { await chrome.runtime.sendMessage({ type: "studioOpen", url: api(art.url), artifactId: aid, focus: true }); } catch (_) {}
+      });
+      actsEl.appendChild(bStage);
+
+      const bLab = el('<button type="button" class="art-btn" title="并排生成 3 个风格方案同时改并测试，挑选最满意的一个">多方案对比</button>');
+      bLab.addEventListener("click", async () => {
+        try { await chrome.runtime.sendMessage({ type: "studioOpenLab", artifactId: aid }); } catch (_) {}
+      });
+      actsEl.appendChild(bLab);
+
+      const bHist = el('<button type="button" class="art-btn" title="查看历史版本并一键回退">历史</button>');
+      bHist.addEventListener("click", () => {
+        if (rec.versEl.hidden) renderVersionList(rec);
+        else rec.versEl.hidden = true;
+      });
+      actsEl.appendChild(bHist);
+
       if (art.download_url) {
         const bDown = el('<button type="button" class="art-btn">下载 HTML</button>');
         bDown.addEventListener("click", () => downloadArtifact(art.download_url, fbase + ".html"));
         actsEl.appendChild(bDown);
       }
+
+      const syncAutoBtn = () => {
+        chrome.storage.local.get({ artifactAutoOpen: true }, (st) => {
+          autoBtn.classList.toggle("on", st.artifactAutoOpen !== false);
+          autoBtn.textContent = st.artifactAutoOpen !== false ? "自动打开:开" : "自动打开:关";
+        });
+      };
+      autoBtn.addEventListener("click", () => {
+        chrome.storage.local.get({ artifactAutoOpen: true }, (st) => {
+          const next = st.artifactAutoOpen === false;
+          chrome.storage.local.set({ artifactAutoOpen: next }, syncAutoBtn);
+        });
+      });
+      syncAutoBtn();
+
+      _studioCards[aid] = rec;
+      wrap.appendChild(card);
+      loadCardFrameHtml(rec, false);
+      emitArtifactAutoOpen(art);
+      scrollBottom();
+      return;
     }
     wrap.appendChild(card);
     scrollBottom();
   }
+
+  function emitArtifactAutoOpen(art) {
+    if (!art || !art.id || !art.url) return;
+    const key = String(art.id);
+    if (_autoOpenedArt.has(key)) return;
+    chrome.storage.local.get({ artifactAutoOpen: true }, (st) => {
+      if (st.artifactAutoOpen === false) return;
+      if (_autoOpenedArt.has(key)) return;
+      _autoOpenedArt.add(key);
+      try { chrome.runtime.sendMessage({ type: "studioOpen", url: api(art.url), artifactId: key, focus: true }); } catch (_) {}
+    });
+  }
+
   function renderImages(sh, images, prompt) {
     let gallery = sh.root.querySelector(".gen-images");
     if (!gallery) { gallery = el(`<div class="gen-images"></div>`); sh.root.insertBefore(gallery, sh.foot); }
@@ -1153,6 +1546,19 @@
     if (msg.type === "sidePanelStop" && busy) stopNow();
     if (msg.type === "aiFocusTab" && busy) showAiTabChip(msg);
     if (msg.type === "updateInfo") { renderUpd(msg.state); updBusy = !!(msg.state && msg.state.busy); }
+    if (msg.type === "studioEventBroadcast" && msg.event) {
+      const ev = msg.event;
+      const rec = _studioCards[String(ev.id || "")];
+      if (rec) {
+        const br = ev.branch == null ? "main" : String(ev.branch);
+        if (br === "main") {
+          // 事件来自大舞台主控制器（srcdoc 不发 SW studioEvent，不会重复）
+          onStudioCardEvent(rec, ev);
+        } else if (ev.version) {
+          rec.version = ev.version; rec.vEl.textContent = "v" + ev.version;
+        }
+      }
+    }
     if (msg.type === "recordTick") {
       recActive = true;
       recCount = Number(msg.count) || recCount + 1;
@@ -1195,12 +1601,175 @@
     agentState("idle", "已停止");
     try { if (curCtrl) curCtrl.abort(); } catch (_) {}
   }
+  // BP_STUCK_GUARD_V1 BEGIN —— 输入框未发出：续跑提示词定制 + 侧栏顶部「未发出消息」实时提醒横幅
+  function _sgResumeHint(reason) {
+    const r = String(reason || "");
+    if (/输入框|未点击发送|未发出|没有点发送|残留/.test(r)) {
+      return "刚才系统核对到：文字已经写进了页面输入框，但最后一步「点发送」没有完成（输入框里还有文字残留）。请先只读检查当前输入框文字和目标会话：如果文字仍在那里，请定位页面真正的「发送」按钮并用 browser_click 点击它发出去（不要只用 submit=false 重复填字，也不要只靠 Enter 假发送）；如果输入框已经空了、新气泡已在聊天记录里，则说明刚才已发出，切勿重复发送。完成后先核对新出现的我方气泡，再如实告诉我发出结果。";
+    }
+    return undefined;
+  }
+
+  (function initImAttentionBanner() {
+    let cur = { count: 0, copied_count: 0, items: [], copied_items: [], ts: 0 };
+    let expanded = false;
+    let mutedUntil = 0;
+    let busyAct = false;
+    let barEl = null;
+    const escH = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+    function ensureBar() {
+      if (barEl && barEl.isConnected) return barEl;
+      barEl = document.createElement("div");
+      barEl.id = "bp-im-attn-bar";
+      barEl.style.cssText = "display:none;margin:8px 12px 4px;padding:10px 12px;border-radius:10px;border:1px solid rgba(234,88,12,.4);background:rgba(234,88,12,.10);font-size:12px;line-height:1.45;color:var(--text-primary,#1f2937);position:relative;z-index:15";
+      const anchor = document.getElementById("msgs") || document.body.firstElementChild;
+      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(barEl, anchor);
+      else document.body.prepend(barEl);
+      return barEl;
+    }
+
+    function kindLabel(it) {
+      if (it.kind_label) return String(it.kind_label);
+      const k = String(it.effective_status || it.status || it.kind || "");
+      if (k === "unsubmitted" || k === "typed") return "文字在输入框未发出";
+      if (k === "copied") return "已复制草稿·待去目标 IM 客户端发送";
+      if (k === "unknown") return "结果未知·待核对";
+      if (k === "needs_reconcile") return "疑似相似·待核对";
+      if (k === "failed") return "确认未发出";
+      if (k === "step_unknown") return "任务步骤结果未知";
+      return k || "待处理";
+    }
+
+    function render() {
+      const b = ensureBar();
+      const items = (Array.isArray(cur.items) ? cur.items : []).concat(Array.isArray(cur.copied_items) ? cur.copied_items : []);
+      const cnt = Number(cur.count || 0);
+      const ccnt = Number(cur.copied_count || 0);
+      const tot = items.length ? Math.max(cnt + ccnt, items.length) : (cnt + ccnt);
+      if (!tot || Date.now() < mutedUntil) { b.style.display = "none"; b.innerHTML = ""; return; }
+      b.style.display = "block";
+      let h = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">';
+      h += '<div style="font-weight:700;color:#c2410c;font-size:12.5px">⚠ ' + cnt + ' 条消息卡在发送前/未确认' + (ccnt ? '（另 ' + ccnt + ' 条复制待发）' : '') + '</div>';
+      h += '<div style="display:flex;gap:6px;align-items:center">';
+      h += '<button type="button" data-sg="toggle" style="border:1px solid rgba(234,88,12,.4);background:#fff;color:#c2410c;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer">' + (expanded ? "收起" : "详情") + '</button>';
+      h += '<button type="button" data-sg="hub" style="border:0;background:#ea580c;color:#fff;border-radius:6px;padding:3px 9px;font-size:11px;font-weight:600;cursor:pointer">去处理</button>';
+      h += '<button type="button" data-sg="mute" title="10 分钟内不再在本侧栏提醒（不会删除记录）" style="border:0;background:transparent;color:#9a3412;font-size:13px;padding:0 3px;cursor:pointer">×</button>';
+      h += '</div></div>';
+      h += '<div style="color:#7c2d12;font-size:11px;margin-top:2px">字写进输入框 ≠ 已发给对方；确认发出后此处提醒自动消失。</div>';
+      if (expanded) {
+        h += '<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto">';
+        for (const it of items.slice(0, 12)) {
+          const sid = escH(it.send_id || "");
+          const jid = escH(it.job_id || "");
+          const eff = escH(it.effective_status || it.status || "");
+          const pv = escH(String(it.preview || it.text || "").slice(0, 64)) || "（无文本预览）";
+          const pk = escH(String(it.peer_key || it.spec_id || it.env_id || "").slice(0, 24));
+          h += '<div style="background:rgba(255,255,255,.9);border:1px solid rgba(234,88,12,.2);border-radius:8px;padding:7px 8px">';
+          h += '<div style="font-size:11px;font-weight:600;color:#9a3412">[' + escH(kindLabel(it)) + (pk ? " · " + pk : "") + ']</div>';
+          h += '<div style="font-size:12px;color:#1f2937;margin:3px 0;word-break:break-all">' + pv + '</div>';
+          h += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">';
+          if (eff === "copied") {
+            h += '<button type="button" data-sg-copy="' + escH(it.text || "") + '" style="border:0;background:#2563eb;color:#fff;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">复制全文</button>';
+            h += '<button type="button" data-sg-act="mark_sent" data-sg-sid="' + sid + '" data-sg-jid="' + jid + '" style="border:1px solid #16a34a;background:#f0fdf4;color:#15803d;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">已在目标 IM 客户端发出</button>';
+          } else {
+            h += '<button type="button" data-sg-act="mark_sent" data-sg-sid="' + sid + '" data-sg-jid="' + jid + '" style="border:1px solid #16a34a;background:#f0fdf4;color:#15803d;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">已在页面发出</button>';
+          }
+          h += '<button type="button" data-sg-act="open" style="border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">去 Hub 补发/重开</button>';
+          h += '</div></div>';
+        }
+        h += '</div>';
+      }
+      b.innerHTML = h;
+      b.querySelectorAll("button[data-sg]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const a = btn.getAttribute("data-sg");
+          if (a === "toggle") { expanded = !expanded; render(); }
+          else if (a === "mute") { mutedUntil = Date.now() + 10 * 60 * 1000; render(); }
+          else if (a === "hub") openHubAttn();
+        });
+      });
+      b.querySelectorAll("button[data-sg-copy]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const t = btn.getAttribute("data-sg-copy") || "";
+          try { await navigator.clipboard.writeText(t); btn.textContent = "✓ 已复制"; } catch (_) { openHubAttn(); }
+        });
+      });
+      b.querySelectorAll("button[data-sg-act]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (busyAct) return;
+          const act = btn.getAttribute("data-sg-act");
+          if (act === "open") { openHubAttn(); return; }
+          busyAct = true;
+          btn.disabled = true;
+          btn.textContent = "提交中…";
+          try {
+            const body = {
+              action: act,
+              send_id: btn.getAttribute("data-sg-sid") || "",
+              job_id: btn.getAttribute("data-sg-jid") || "",
+              note: "侧栏横幅人工确认已在页面手动发出"
+            };
+            const r = await fetch(api("/api/ext/im/attention"), {
+              method: "POST",
+              headers: hdr({ "Content-Type": "application/json" }),
+              body: JSON.stringify(body)
+            });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok || j.ok === false) throw new Error((j && (j.message || j.error)) || ("HTTP " + r.status));
+            btn.textContent = "✓ 已更新";
+            setTimeout(refreshFromSw, 600);
+          } catch (e) {
+            btn.textContent = "失败，去 Hub";
+            btn.disabled = false;
+          } finally {
+            setTimeout(() => { busyAct = false; }, 600);
+          }
+        });
+      });
+    }
+
+    function openHubAttn() {
+      const url = api("/api/ext/hub") + "#focus=im-attn";
+      try { chrome.tabs.create({ url }); } catch (_) { window.open(url, "_blank"); }
+    }
+
+    function _applyData(d) {
+      if (!d || typeof d !== "object") return;
+      cur = {
+        count: Number(d.count || 0),
+        copied_count: Number(d.copied_count || 0),
+        items: Array.isArray(d.items) ? d.items : [],
+        copied_items: Array.isArray(d.copied_items) ? d.copied_items : [],
+        ts: Date.now()
+      };
+      render();
+    }
+
+    async function refreshFromSw() {
+      try {
+        const r = await chrome.runtime.sendMessage({ type: "imAttentionNow" });
+        const d = (r && r.attention) ? r.attention : r;
+        _applyData(d);
+      } catch (_) {}
+    }
+
+    try {
+      chrome.runtime.onMessage.addListener((msg) => {
+        if (msg && msg.type === "imAttentionChanged" && msg.payload) _applyData(msg.payload);
+      });
+    } catch (_) {}
+    setTimeout(refreshFromSw, 1800);
+    setInterval(() => { if (document.visibilityState !== "hidden") refreshFromSw(); }, 25000);
+  })();
+  // BP_STUCK_GUARD_V1 END
+
   async function send(text, extraCtx) {
     if (busy) return;
     text = (text || input.value).trim(); if (!text) return;
     lastUserPrompt = text;
     try { chrome.runtime.sendMessage({ type: "panic", on: false }); } catch (_) {}
-    busy = true; ledgerPartial = false; if (ledgerResume) ledgerResume.hidden = true;
+    busy = true; ledgerPartial = false; turnUnfinishedReason = ""; if (ledgerResume) ledgerResume.hidden = true;
     input.value = ""; autoGrow(); telTotal = { model: 0, obs: 0, act: 0, wait: 0, steps: 0 }; updateSend(); agentState("thinking", "理解问题中…");
     const region = pendingRegion; pendingRegion = null; updateRegionChip();
     if (region) addShotMsg(region);
@@ -1297,7 +1866,9 @@
           closeLiveThink(sh);
           sh.bub.style.display = ""; sh.bub.innerHTML = md(data.content); sh.foot.style.display = "";
           const count = Array.isArray(data.steps) ? data.steps.length : (data.steps || 0);
-          const parts = ["完成", `${count} 步`, `${((Date.now() - sh.t0) / 1000).toFixed(1)}s`];
+          const _isUnfinished = (data.completed === false) || !!(data.incomplete_reason && String(data.incomplete_reason).trim());
+          if (_isUnfinished) turnUnfinishedReason = String(data.incomplete_reason || "有内容未确认发出/步骤未完成").slice(0, 160);
+          const parts = [_isUnfinished ? "未完成" : "完成", `${count} 步`, `${((Date.now() - sh.t0) / 1000).toFixed(1)}s`];
           if (data.model) { parts.push(String(data.model)); try { modelEl.textContent = String(data.model); } catch (_) {} }
           if (telTotal.model || telTotal.obs || telTotal.act || telTotal.wait) parts.push(`模型 ${(telTotal.model / 1000).toFixed(1)}s / 定位 ${(telTotal.obs / 1000).toFixed(1)}s / 动作 ${(telTotal.act / 1000).toFixed(1)}s / 等待 ${(telTotal.wait / 1000).toFixed(1)}s`);
           sh.foot.textContent = parts.join(" · ");
@@ -1305,8 +1876,8 @@
           // 折叠已完成的执行组，把主视口留给最终结论
           if (!sh.execGroup.hidden) {
             sh.execGroup.classList.remove("running");
-            sh.execGroup.classList.add(sh.hasFail ? "has-fail" : "done");
-            updateExecSummary(sh, `已完成 ${count || Object.keys(sh.items).length} 步${sh.hasFail ? "（含跳过/失败）" : ""}`);
+            sh.execGroup.classList.add(_isUnfinished ? "has-fail" : (sh.hasFail ? "has-fail" : "done"));
+            updateExecSummary(sh, _isUnfinished ? `本轮未完成（已执行 ${count || Object.keys(sh.items).length} 步，结果需人工确认）` : `已完成 ${count || Object.keys(sh.items).length} 步${sh.hasFail ? "（含跳过/失败）" : ""}`);
             const hasActiveCard = !!sh.procs.querySelector(".handoff:not([data-done])") || !!pendingConfirm;
             if (!hasActiveCard) {
               sh.execGroup.classList.add("collapsed");
@@ -1408,10 +1979,22 @@
             });
             sh.root.appendChild(fbBar);
           }
+          if (_isUnfinished) {
+            sh.root.querySelectorAll(".fb-skill, .fb-sop, .fb-flow").forEach((b) => { b.hidden = true; });
+          }
           curMessages.push({ role: "ai", text: String(data.content || ""), foot: sh.foot.textContent, at: Date.now() });
           sessSave();
-          syncPageFx(false, "idle", "任务完成");
-          agentState("idle", "完成");
+          if (_isUnfinished) {
+            ledgerPartial = true;
+            attachInlineResume(sh, turnUnfinishedReason, _sgResumeHint(turnUnfinishedReason));
+            renderLedger();
+            sessSave();
+            syncPageFx(false, "idle", "任务未完成", { error: true });
+            agentState("idle", "未完成");
+          } else {
+            syncPageFx(false, "idle", "任务完成");
+            agentState("idle", "完成");
+          }
         }
         else if (ev === "done") { gotDone = true; }
         else if (ev === "error") {
@@ -1461,7 +2044,7 @@
         agentState("idle", "未完成");
       }
     } finally {
-      busy = false; curCtrl = null; hideAiTabChip(); if (_fxSessionOn) syncPageFx(false, "idle", "任务完成"); if (pendingConfirm || ghostShown) { pendingConfirm = null; ghost("hide", null, { dismiss: true }); } updateSend(); input.focus();
+      busy = false; curCtrl = null; hideAiTabChip(); if (_fxSessionOn) syncPageFx(false, "idle", turnUnfinishedReason ? "任务未完成" : "任务完成", turnUnfinishedReason ? { error: true } : undefined); if (pendingConfirm || ghostShown) { pendingConfirm = null; ghost("hide", null, { dismiss: true }); } updateSend(); input.focus();
       // busy 变为 false 后必须重算 ledgerResume.hidden，否则 handoff/error 期间调用 renderLedger 时 busy 仍为 true
       renderLedger();
       sessSave();

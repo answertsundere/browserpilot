@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>网页工作室 · 多方案对比</title>
+<script src="runtime_config.js"></script>
+<style>
+:root{
+  --bg:#f4f6fb; --panel:#ffffff; --text:#0f172a; --muted:#64748b; --line:#e2e8f0;
+  --acc:#2563eb; --acc-soft:#eff6ff; --ok:#059669; --warn:#d97706; --err:#dc2626;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font:13px/1.5 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);overflow:hidden}
+.top{display:flex;align-items:center;gap:10px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.top h1{font-size:15px;margin:0;font-weight:700}
+.top .aid{font-size:11px;color:var(--muted);background:#f1f5f9;padding:2px 7px;border-radius:6px}
+.top button{border:1px solid var(--line);background:#fff;color:var(--text);padding:6px 11px;border-radius:8px;cursor:pointer;font-weight:600;font-size:12px}
+.top button:hover{border-color:var(--acc);color:var(--acc)}
+.top button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.top button.pri:hover{background:#1d4ed8;color:#fff}
+.top button:disabled{opacity:.5;cursor:not-allowed}
+.ctrl{display:grid;grid-template-columns:1fr auto;gap:10px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);align-items:center}
+.ctrl textarea{width:100%;min-height:42px;max-height:96px;resize:vertical;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12.5px/1.45 inherit;outline:none}
+.ctrl textarea:focus{border-color:var(--acc)}
+.ctrl .btns{display:flex;gap:8px}
+.hints{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:8px 16px;background:var(--bg)}
+.hint{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.hint label{display:flex;align-items:center;gap:6px;font-weight:700;font-size:12px;margin-bottom:4px}
+.hint .dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+.hint input{width:100%;border:1px solid #edf2f7;background:#f8fafc;border-radius:6px;padding:4px 7px;font-size:12px;color:var(--text)}
+.board{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:0 16px 12px;height:calc(100vh - 206px);min-height:380px}
+.col{display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 2px 8px rgba(15,23,42,.04)}
+.col-head{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);background:#fafbfe}
+.col-head .badge{font-weight:700;font-size:12px;padding:2px 8px;border-radius:6px;color:#fff}
+.col-head .st{font-size:11px;color:var(--muted);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.col-head button{padding:4px 9px;border-radius:7px;font-size:11.5px}
+.col-log{padding:6px 10px;font-size:11px;color:#475569;max-height:88px;overflow:auto;background:#f8fafc;border-bottom:1px solid var(--line);display:none;flex-direction:column;gap:2px}
+.col-log.show{display:flex}
+.col iframe{flex:1;width:100%;border:0;background:#fff;min-height:200px}
+.statusbar{padding:4px 16px;font-size:11px;color:var(--muted);background:var(--bg)}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>🎬 网页工作室 · 多方案并排试改</h1>
+  <span class="aid" id="aidLabel"></span>
+  <span style="font-size:11.5px;color:var(--muted)">3 个方案同时开演光标与测试，满意哪一个点「✅ 采用此方案」立即设为正式版本</span>
+  <span style="flex:1"></span>
+  <button id="bOpenMain">打开正式预览 ↗</button>
+  <button id="bReloadAll">全部刷新</button>
+</div>
+<div class="ctrl">
+  <textarea id="taIns" placeholder="输入本次想改的方向（3 个方案会按各自风格同时修改并测试），例如：优化首页商品卡片和主按钮，让它更有购买欲，并测试加购按钮能点"></textarea>
+  <div class="btns">
+    <button class="pri" id="bStart">🚀 三方案同时开演</button>
+  </div>
+</div>
+<div class="hints">
+  <div class="hint"><label><span class="dot" style="background:#2563eb"></span>方案 1 · 精准克制</label><input data-bh="0" value="精准实现用户原意，小步克制优化，保留原页面结构与功能"></div>
+  <div class="hint"><label><span class="dot" style="background:#e11d48"></span>方案 2 · 大胆视觉</label><input data-bh="1" value="更大胆的视觉与配色升级，强化层次与品牌感，保留全部原有功能"></div>
+  <div class="hint"><label><span class="dot" style="background:#059669"></span>方案 3 · 效率交互</label><input data-bh="2" value="强化信息层级、排版密度与交互细节体验，让操作路径更短更顺手"></div>
+</div>
+<div class="statusbar" id="statusBar">准备就绪。提示：规划请求按顺序发送避免挤占推理资源，页面光标与测试并行执行。</div>
+<div class="board" id="board"></div>
+<script src="studio_lab.js"></script>
+</body>
+</html>

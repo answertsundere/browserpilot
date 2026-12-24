@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import hashlib
 import html
 import io
 import json
@@ -574,7 +575,7 @@ def create_artifact(
         doc = _wrap_html_doc(meta["title"], body)
         with open(os.path.join(store_dir, aid + ".svg"), "w", encoding="utf-8") as fh:
             fh.write(svg)
-        with open(os.path.join(store_dir, aid + ".html"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(store_dir, aid + ".html"), "w", encoding="utf-8", newline="") as fh:
             fh.write(doc)
         meta["chart_type"] = chart_type
         meta["ext"] = "html"
@@ -661,7 +662,7 @@ def create_artifact(
             lis = "".join(f"<li>{esc(str(b))}</li>" for b in (sec.get("bullets") or []))
             parts.append(f'<div class="panel">{hd}<ul>{lis}</ul></div>')
         doc = _wrap_html_doc(meta["title"], "\n".join(parts))
-        with open(os.path.join(store_dir, aid + ".html"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(store_dir, aid + ".html"), "w", encoding="utf-8", newline="") as fh:
             fh.write(doc)
         meta["ext"] = "html"
         meta["bytes"] = len(doc.encode("utf-8"))
@@ -680,7 +681,7 @@ def create_artifact(
         if not raw:
             return {"ok": False, "error": "html_content is required when kind=html"}
         doc = raw if re.search(r"<!doctype|<html\b", raw, re.I) else _wrap_html_doc(meta["title"], raw)
-        with open(os.path.join(store_dir, aid + ".html"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(store_dir, aid + ".html"), "w", encoding="utf-8", newline="") as fh:
             fh.write(doc)
         meta["ext"] = "html"
         meta["bytes"] = len(doc.encode("utf-8"))
@@ -691,12 +692,29 @@ def create_artifact(
             "bytes": meta["bytes"],
         })
 
+    meta["version"] = 1
+    meta["updated_at"] = now
+    try:
+        _snap_ext = str(meta.get("ext") or "html")
+        _src_fp = os.path.join(store_dir, f"{aid}.{_snap_ext}")
+        with open(_src_fp, "rb") as _sf:
+            _sbytes = _sf.read()
+        os.makedirs(_version_dir(store_dir, aid), exist_ok=True)
+        with open(os.path.join(_version_dir(store_dir, aid), f"v1.{_snap_ext}"), "wb") as _vf:
+            _vf.write(_sbytes)
+        meta["versions"] = [{
+            "version": 1, "at": now, "note": "初始生成",
+            "bytes": len(_sbytes), "sha256": hashlib.sha256(_sbytes).hexdigest()[:16],
+        }]
+    except Exception:
+        meta.setdefault("versions", [{"version": 1, "at": now, "note": "初始生成"}])
+    res["version"] = 1
     with open(os.path.join(store_dir, aid + ".meta.json"), "w", encoding="utf-8") as fh:
         json.dump(meta, fh, ensure_ascii=False, indent=2)
     return res
 
 
-def get_artifact(store_dir: str, aid: str, fmt: str = "") -> tuple[bytes, str, str]:
+def get_artifact(store_dir: str, aid: str, fmt: str = "", version: int = 0) -> tuple[bytes, str, str]:
     if not _ID_RE.match(str(aid or "")):
         raise KeyError("invalid artifact id")
     meta_fp = os.path.join(store_dir, aid + ".meta.json")
@@ -713,10 +731,284 @@ def get_artifact(store_dir: str, aid: str, fmt: str = "") -> tuple[bytes, str, s
     }
     if ext not in mime_map:
         raise KeyError("unsupported format")
+    try:
+        _v = int(version or 0)
+    except Exception:
+        _v = 0
     fp = os.path.join(store_dir, f"{aid}.{ext}")
+    if _v > 0:
+        vfp = os.path.join(_version_dir(store_dir, aid), f"v{_v}.{ext}")
+        if os.path.isfile(vfp):
+            fp = vfp
+        elif _v != int(meta.get("version") or 1):
+            raise KeyError(f"artifact version v{_v} not found")
     if not os.path.isfile(fp):
         raise KeyError("artifact file missing")
     with open(fp, "rb") as fh:
         body = fh.read()
     fname = f'{_clean_name(meta.get("filename_base") or aid)}.{ext}'
     return body, mime_map[ext], fname
+
+
+# ---------------------------------------------------------------- v0.39.0 版本历史与原地更新
+
+def _version_dir(store_dir: str, aid: str) -> str:
+    return os.path.join(store_dir, "versions", aid)
+
+
+def _write_json_atomic(fp: str, obj: Any) -> None:
+    tmp = fp + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, fp)
+
+
+def _write_bytes_atomic(fp: str, data: bytes) -> None:
+    tmp = fp + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, fp)
+
+
+def _norm_meta_versions(meta: dict[str, Any], store_dir: str, aid: str) -> dict[str, Any]:
+    m = dict(meta or {})
+    cur_v = int(m.get("version") or 1)
+    m["version"] = cur_v
+    vers = m.get("versions")
+    if not isinstance(vers, list) or not vers:
+        vers = []
+    known = set()
+    for it in vers:
+        if isinstance(it, dict) and it.get("version"):
+            try:
+                known.add(int(it["version"]))
+            except Exception:
+                pass
+    vdir = _version_dir(store_dir, aid)
+    if os.path.isdir(vdir):
+        for fn in os.listdir(vdir):
+            mm = re.match(r"^v(\d+)\.(html|svg|xlsx|csv)$", fn)
+            if mm:
+                vv = int(mm.group(1))
+                if vv not in known:
+                    fp = os.path.join(vdir, fn)
+                    vers.append({"version": vv, "at": "", "note": "历史版本", "bytes": os.path.getsize(fp)})
+                    known.add(vv)
+    if 1 not in known:
+        vers.append({"version": 1, "at": m.get("created_at") or "", "note": "初始生成"})
+    vers.sort(key=lambda x: int(x.get("version") or 0))
+    m["versions"] = vers
+    return m
+
+
+def get_meta(store_dir: str, aid: str) -> dict[str, Any]:
+    if not _ID_RE.match(str(aid or "")):
+        raise KeyError("invalid artifact id")
+    fp = os.path.join(store_dir, aid + ".meta.json")
+    if not os.path.isfile(fp):
+        raise KeyError("artifact not found")
+    with open(fp, encoding="utf-8") as fh:
+        meta = json.load(fh)
+    return _norm_meta_versions(meta, store_dir, aid)
+
+
+def read_html(store_dir: str, aid: str) -> tuple[int, str]:
+    meta = get_meta(store_dir, aid)
+    ext = str(meta.get("ext") or "html")
+    if ext != "html":
+        raise KeyError("only html artifacts have html source")
+    fp = os.path.join(store_dir, f"{aid}.html")
+    if not os.path.isfile(fp):
+        raise KeyError("artifact file missing")
+    with open(fp, encoding="utf-8", newline="") as fh:
+        return int(meta["version"]), fh.read()
+
+
+def _apply_patch_ops(doc: str, patch_ops: list) -> tuple[str | None, dict[str, Any]]:
+    for i, op in enumerate(patch_ops or []):
+        if not isinstance(op, dict):
+            return None, {"ok": False, "error": "E_PATCH_BAD_ITEM", "detail": f"第 {i + 1} 个 patch 不是对象"}
+        kind = str(op.get("op") or op.get("action") or "").strip().lower()
+        if kind == "replace":
+            old = str(op.get("old") if op.get("old") is not None else "")
+            new = str(op.get("new") if op.get("new") is not None else "")
+            if not old:
+                return None, {"ok": False, "error": "E_PATCH_EMPTY_OLD", "detail": f"第 {i + 1} 个 replace 缺少 old 字段"}
+            if old not in doc:
+                return None, {"ok": False, "error": "E_PATCH_ANCHOR_MISS", "detail": f"未找到替换锚点：{old[:90]}"}
+            try:
+                cnt = int(op.get("count") if op.get("count") is not None else 1)
+            except Exception:
+                cnt = 1
+            doc = doc.replace(old, new) if cnt <= 0 else doc.replace(old, new, cnt)
+        elif kind == "append_css":
+            css = str(op.get("css") or "")
+            if not css.strip():
+                continue
+            css = re.sub(r"</style", "< /style", css, flags=re.I)
+            block = f'\n<style data-yh-rev="{len(doc)}">\n{css}\n</style>\n'
+            m = re.search(r"</head\s*>", doc, re.I)
+            doc = (doc[:m.start()] + block + doc[m.start():]) if m else (doc + block)
+        elif kind == "append_js":
+            js = str(op.get("js") or "")
+            if not js.strip():
+                continue
+            js = re.sub(r"</script", r"<\/script", js, flags=re.I)
+            wrapped = "try {\n" + js + "\n} catch (e) { console.error('[studio]', e); }"
+            block = f"\n<script>\n{wrapped}\n</script>\n"
+            m = re.search(r"</body\s*>", doc, re.I)
+            doc = (doc[:m.start()] + block + doc[m.start():]) if m else (doc + block)
+        elif kind == "set_title":
+            title = html.escape(str(op.get("title") or ""), quote=False)
+            if re.search(r"<title[^>]*>.*?</title\s*>", doc, re.I | re.S):
+                doc = re.sub(r"(<title[^>]*>).*?(</title\s*>)", lambda mm: mm.group(1) + title + mm.group(2), doc, count=1, flags=re.I | re.S)
+            else:
+                m = re.search(r"<head[^>]*>", doc, re.I)
+                ins = f"<title>{title}</title>"
+                doc = (doc[:m.end()] + ins + doc[m.end():]) if m else (ins + doc)
+        else:
+            return None, {"ok": False, "error": "E_PATCH_UNKNOWN_OP", "detail": f"第 {i + 1} 个 patch op 不支持：{kind}（仅支持 replace/append_css/append_js/set_title）"}
+    return doc, {}
+
+
+def update_artifact(
+    store_dir: str,
+    artifact_id: str,
+    html_content: str = "",
+    patch_ops: list | None = None,
+    note: str = "",
+    base_version: int = 0,
+    title: str = "",
+    studio_report: Any = None,
+) -> dict[str, Any]:
+    meta = get_meta(store_dir, artifact_id)
+    aid = str(artifact_id)
+    cur_v = int(meta["version"])
+    ext = str(meta.get("ext") or "html")
+    if ext != "html":
+        return {"ok": False, "error": "E_KIND_NOT_EDITABLE", "detail": "Excel/CSV 交付物暂不支持在线原地修改，请重新生成"}
+    cur_fp = os.path.join(store_dir, f"{aid}.html")
+    if not os.path.isfile(cur_fp):
+        raise KeyError("artifact file missing")
+    try:
+        bv = int(base_version or 0)
+    except Exception:
+        bv = 0
+    if bv and bv != cur_v:
+        return {
+            "ok": False, "error": "E_VERSION_CONFLICT", "version": cur_v, "base_version": bv,
+            "detail": f"当前版本已是 v{cur_v}（你的修改基于 v{bv}），已拒绝覆盖以防互相覆盖",
+        }
+    with open(cur_fp, encoding="utf-8", newline="") as fh:
+        cur_doc = fh.read()
+
+    os.makedirs(_version_dir(store_dir, aid), exist_ok=True)
+    old_snap = os.path.join(_version_dir(store_dir, aid), f"v{cur_v}.html")
+    if not os.path.isfile(old_snap):
+        _write_bytes_atomic(old_snap, cur_doc.encode("utf-8"))
+
+    new_html = str(html_content or "").strip()
+    if new_html:
+        doc = new_html if re.search(r"<!doctype|<html\b", new_html, re.I) else _wrap_html_doc(title or meta.get("title") or "Page", new_html)
+    elif patch_ops:
+        doc, err = _apply_patch_ops(cur_doc, patch_ops)
+        if err:
+            return err
+    else:
+        return {"ok": False, "error": "E_EMPTY_UPDATE", "detail": "未提供 html_content 或有效 patch_ops"}
+
+    data = doc.encode("utf-8")
+    new_v = cur_v + 1
+    _write_bytes_atomic(os.path.join(_version_dir(store_dir, aid), f"v{new_v}.html"), data)
+    _write_bytes_atomic(cur_fp, data)
+
+    now = dt.datetime.now().isoformat(timespec="seconds")
+    meta["version"] = new_v
+    meta["updated_at"] = now
+    meta["bytes"] = len(data)
+    if title:
+        meta["title"] = str(title)[:120]
+    vers = list(meta.get("versions") or [])
+    vers.append({
+        "version": new_v, "at": now, "note": str(note or "")[:200],
+        "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()[:16],
+    })
+    meta["versions"] = vers[-300:]
+    if isinstance(studio_report, dict):
+        tr = studio_report.get("test_report") if isinstance(studio_report.get("test_report"), dict) else studio_report
+        tests = []
+        for t in (tr.get("tests") or [])[:16]:
+            if isinstance(t, dict):
+                tests.append({
+                    "id": str(t.get("id") or "")[:40],
+                    "name": str(t.get("name") or "")[:120],
+                    "kind": str(t.get("kind") or "")[:30],
+                    "pass": bool(t.get("pass")),
+                    "ms": t.get("ms") if isinstance(t.get("ms"), (int, float)) else 0,
+                    "backend": str(t.get("backend") or "")[:20],
+                    "reason": str(t.get("reason") or "")[:300],
+                })
+        meta["studio_last"] = {
+            "summary": str(studio_report.get("summary") or tr.get("summary") or "")[:500],
+            "passed": tr.get("passed") if isinstance(tr.get("passed"), int) else sum(1 for t in tests if t.get("pass")),
+            "total": tr.get("total") if isinstance(tr.get("total"), int) else len(tests),
+            "all_pass": bool(tr.get("all_pass")),
+            "rounds": studio_report.get("rounds") if isinstance(studio_report.get("rounds"), int) else 0,
+            "mode": str(studio_report.get("mode") or "")[:20],
+            "branch": str(studio_report.get("branch") or "")[:20],
+            "tests": tests,
+        }
+    _write_json_atomic(os.path.join(store_dir, f"{aid}.meta.json"), meta)
+
+    return {
+        "ok": True,
+        "id": aid,
+        "kind": meta.get("kind") or "html",
+        "title": meta.get("title") or "",
+        "version": new_v,
+        "prev_version": cur_v,
+        "updated": True,
+        "url": f"/api/ext/artifact?id={aid}",
+        "download_url": f"/api/ext/artifact?id={aid}&download=1",
+        "filename_base": meta.get("filename_base") or aid,
+        "bytes": len(data),
+        "preview_html": doc[:40000],
+        "note": str(note or "")[:200],
+    }
+
+
+def rollback_artifact(store_dir: str, aid: str, target_version: int, base_version: int = 0, studio_report: Any = None) -> dict[str, Any]:
+    meta = get_meta(store_dir, aid)
+    cur_v = int(meta["version"])
+    try:
+        tv = int(target_version)
+    except Exception:
+        return {"ok": False, "error": "E_BAD_VERSION", "detail": "target_version 必须是正整数"}
+    if tv < 1 or tv > cur_v:
+        return {"ok": False, "error": "E_BAD_VERSION", "detail": f"版本范围应在 1..{cur_v} 之间"}
+    vfp = os.path.join(_version_dir(store_dir, aid), f"v{tv}.html")
+    if os.path.isfile(vfp):
+        with open(vfp, encoding="utf-8", newline="") as fh:
+            txt = fh.read()
+    elif tv == cur_v:
+        with open(os.path.join(store_dir, f"{aid}.html"), encoding="utf-8", newline="") as fh:
+            txt = fh.read()
+    else:
+        return {"ok": False, "error": "E_VERSION_MISSING", "detail": f"v{tv} 快照文件不存在"}
+    return update_artifact(
+        store_dir, aid, html_content=txt,
+        note=f"回退到 v{tv}", base_version=base_version, studio_report=studio_report,
+    )
+
+
+def list_versions(store_dir: str, aid: str) -> dict[str, Any]:
+    meta = get_meta(store_dir, aid)
+    return {
+        "ok": True,
+        "id": str(aid),
+        "current": int(meta["version"]),
+        "kind": meta.get("kind") or "html",
+        "title": meta.get("title") or "",
+        "versions": meta.get("versions") or [],
+        "studio_last": meta.get("studio_last") or None,
+    }

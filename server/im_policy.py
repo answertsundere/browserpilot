@@ -45,12 +45,16 @@ _ZERO_SIDE_EFFECT_CODES = {
     "E_NO_SPEC", "E_SPEC_STALE", "E_CAP_MISSING", "E_INPUT_REJECTED",
     "E_DEDUPE_REQUIRED", "E_TEXT_REQUIRED", "E_PEER_REQUIRED", "E_ENV_STATE",
     "E_PEER_MISMATCH", "E_DRAFT_REJECTED",
+    # BP_STUCK_GUARD_V1
+    "E_SEND_TYPED_NOT_SENT", "E_COMPOSER_CHANGED", "E_SEND_BUTTON_DISABLED", "E_COPY_BUTTON_UNAVAILABLE", "E_MANUAL_COPY_ONLY",
 }
 DRAFT_STATUS_MAP = {
     "confirmed": "sent",
     "unknown": "unknown",
     "cancelled": "cancelled",
     "failed": "failed",
+    "typed": "typed",
+    "copied": "copied",
 }
 
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
@@ -479,7 +483,7 @@ def _get_draft(draft_id, sync=True):
             with im_store._tx() as c:
                 c.execute("UPDATE send_drafts SET status='expired', updated=? WHERE draft_id=? AND status='pending'", (now, d["draft_id"]))
             d["status"] = "expired"
-        elif d.get("job_id") and d["status"] in ("dispatched", "sent", "unknown"):
+        elif d.get("job_id") and d["status"] in ("dispatched", "sent", "unknown", "typed", "copied", "failed") and not (_sg_loads(d.get("result_json"), {}).get("reopened")):
             sr = _send_row_by("job_id=?", (d["job_id"],))
             if sr:
                 st = sr["status"]
@@ -542,6 +546,14 @@ def derive_outcome(res, step_status=None):
     rc = _receipt_state_of(res)
     rc_d = res.get("receipt") if isinstance(res.get("receipt"), dict) else ({"state": rc} if rc else {})
     err_s = str(res.get("error") or res.get("code") or "")
+    # BP_STUCK_GUARD_V1: manual_copy / typed 优先精确归类
+    if res.get("manual_copy") or rc == "copied":
+        rc_d.setdefault("state", "copied")
+        return "copied", rc_d, ""
+    if not res.get("ok") and (rc == "typed" or err_s == "E_SEND_TYPED_NOT_SENT" or str(res.get("code") or "") == "E_SEND_TYPED_NOT_SENT") and not res.get("cancelled_after_send"):
+        rc_d["state"] = "typed"
+        rc_d.setdefault("evidence", "composer_still_contains_text")
+        return "typed", rc_d, (err_s or "E_SEND_TYPED_NOT_SENT")
     is_cancelled_after = (res.get("error") == "cancelled_after_send") or (res.get("cancelled") and rc in ("unknown", "typed"))
     if is_cancelled_after:
         rc_d.setdefault("state", "unknown")
@@ -552,7 +564,7 @@ def derive_outcome(res, step_status=None):
         if not rc_d:
             rc_d = {"state": "sent"}
         return "confirmed", rc_d, ""
-    if res.get("unknown") or rc in ("unknown", "typed"):
+    if res.get("unknown") or rc == "unknown":
         rc_d.setdefault("state", rc or "unknown")
         return "unknown", rc_d, err_s or "E_UNKNOWN"
     _timeout_codes = {"job_timeout", "im_send_timeout", "im_op_timeout", "browser_op_timeout", "job_hard_timeout", "timeout", "TimeoutError", "E_TIMEOUT"}
@@ -564,13 +576,28 @@ def derive_outcome(res, step_status=None):
 
 
 def _cleanup_idem_if_zero_side_effect(row, outcome, res, error_code):
-    """未产生页面副作用的取消/明确零副作用错误：释放 failed 的幂等占位（绝不碰 done/unknown，绝不碰已发/疑似已发）。"""
-    if outcome not in ("cancelled", "failed") or _RS is None or not row.get("idem_json"):
+    """未产生页面副作用的取消/明确零副作用错误/typed（输入框仍原样残留未发）：释放幂等占位。"""
+    if outcome not in ("cancelled", "failed", "typed") or _RS is None or not row.get("idem_json"):
         return
-    if outcome == "failed" and str(error_code or "") not in _ZERO_SIDE_EFFECT_CODES:
+    if outcome != "cancelled" and outcome != "typed" and str(error_code or "") not in _ZERO_SIDE_EFFECT_CODES:
         return
     rc = _receipt_state_of(res)
-    if rc in ("sent", "unknown", "typed") or (isinstance(res, dict) and (res.get("ok") or res.get("cancelled_after_send"))):
+    if outcome == "typed":
+        # typed 已确认文字仍在输入框、未发出；释放本 job 的 failed 或 unknown 幂等行，允许安全补发/重开
+        if isinstance(res, dict) and (res.get("ok") or res.get("cancelled_after_send")):
+            return
+        try:
+            key = tuple(json.loads(row["idem_json"]))
+            if len(key) == 5:
+                with _RS._tx() as c:
+                    c.execute("DELETE FROM idempotency WHERE env_id=? AND account_id=? AND operation=? AND peer_id=? AND dedupe_key=? "
+                              "AND job_id=? AND status IN ('failed','unknown')", tuple(key) + (row.get("job_id") or "",))
+            with _RS._tx() as c:
+                c.execute("DELETE FROM idempotency WHERE job_id=? AND status IN ('failed','unknown')", (row.get("job_id") or "",))
+        except Exception:
+            pass
+        return
+    if rc in ("sent", "unknown"):
         return
     try:
         key = tuple(json.loads(row["idem_json"]))
@@ -612,15 +639,25 @@ def _apply_send_outcome(row, outcome, receipt, error_code, res):
     rc.setdefault("chars", len(str(row.get("text") or "")))
     if not rc.get("preview"):
         rc["preview"] = summary_text(row.get("text") or "", 40)
+    _skip_draft_upd = False
+    if row.get("draft_id"):
+        try:
+            _dr0 = dict(_draft_row(row["draft_id"]) or {})
+            if str(_dr0.get("job_id") or "") != str(row.get("job_id") or ""):
+                _skip_draft_upd = True   # 草稿已被重开并派发新 job，旧 job 迟到结果绝不覆盖
+            if rc.get("attention_dismissed") or rc.get("superseded_by"):
+                _skip_draft_upd = True
+        except Exception:
+            pass
     with im_store._tx() as c:
         c.execute("UPDATE im_sends SET status=?, receipt_json=?, error=?, updated=?, finished_at=? WHERE send_id=?",
-                  (outcome, im_store.canonical_json(rc), (error_code or "")[:200] if outcome != "confirmed" else "", now, now, row["send_id"]))
-        if row.get("draft_id"):
-            dmap = {"confirmed": "sent", "unknown": "unknown", "cancelled": "cancelled", "failed": "failed"}
+                  (outcome, im_store.canonical_json(rc), (error_code or "")[:200] if outcome not in ("confirmed", "copied") else "", now, now, row["send_id"]))
+        if row.get("draft_id") and not _skip_draft_upd:
+            dmap = {"confirmed": "sent", "unknown": "unknown", "cancelled": "cancelled", "failed": "failed", "typed": "typed", "copied": "copied"}
             ds = dmap.get(outcome, "dispatched")
-            c.execute("UPDATE send_drafts SET status=?, updated=?, job_id=COALESCE(job_id, ?), result_json=? WHERE draft_id=? AND status NOT IN ('rejected','expired')",
-                      (ds, now, row.get("job_id"), im_store.canonical_json({"ok": outcome == "confirmed", "receipt": rc, "error": error_code or None}),
-                       row["draft_id"]))
+            c.execute("UPDATE send_drafts SET status=?, updated=?, job_id=COALESCE(job_id, ?), result_json=? WHERE draft_id=? AND job_id=? AND status NOT IN ('rejected','expired')",
+                      (ds, now, row.get("job_id"), im_store.canonical_json({"ok": outcome in ("confirmed", "copied"), "receipt": rc, "error": error_code or None}),
+                       row["draft_id"], row.get("job_id")))
     out_row = dict(row, status=outcome, receipt_json=im_store.canonical_json(rc))
     if outcome == "confirmed":
         spec_rec = im_store.get_spec_record(row.get("spec_id")) if row.get("spec_id") else None
@@ -629,8 +666,8 @@ def _apply_send_outcome(row, outcome, receipt, error_code, res):
             emit_msg_out_im_sends(out_row, rc, spec)
         except Exception:
             pass
-    elif outcome in ("cancelled", "failed") and not (isinstance(res, dict) and res.get("cancelled_after_send")):
-        if outcome == "cancelled" or str(error_code or "") in _ZERO_SIDE_EFFECT_CODES:
+    elif outcome in ("cancelled", "failed", "typed") and not (isinstance(res, dict) and res.get("cancelled_after_send")):
+        if outcome in ("cancelled", "typed") or str(error_code or "") in _ZERO_SIDE_EFFECT_CODES:
             _cleanup_idem_if_zero_side_effect(out_row, outcome, res or {}, str(error_code or ""))
 
 
@@ -645,7 +682,7 @@ def on_job_finished(jid, res, step_status=None):
         res = res if isinstance(res, dict) else {}
         cur_final = step_status
         outcome, receipt, err_s = derive_outcome(res, cur_final)
-        if row["status"] == "confirmed" and outcome != "confirmed":
+        if (row["status"] == "confirmed" and outcome != "confirmed") or (row["status"] in ("typed", "copied") and outcome in ("unknown", "failed")):
             return
         _apply_send_outcome(row, outcome, receipt, err_s, res)
     except Exception:
@@ -671,7 +708,7 @@ def _idem_lookup_by_key(key):
         return None
 
 
-def _dispatch_send(env_id, env, body, spec_rec, limits, dedupe_key, grounding, draft_id=None, allow_burst=False, timeout_s=32.0, pol=None):
+def _dispatch_send(env_id, env, body, spec_rec, limits, dedupe_key, grounding, draft_id=None, allow_burst=False, timeout_s=32.0, pol=None, commit_only=False):
     """实际创建中心 job 并同步等待回执（仅在模式/审批/突发窗口已决定发送后调用）。"""
     spec = spec_rec["spec"]
     client_id = str(env.get("client_id") or body.get("client_id") or "")
@@ -683,6 +720,10 @@ def _dispatch_send(env_id, env, body, spec_rec, limits, dedupe_key, grounding, d
     ikey = _make_idem_key(env_id, acct, peer_key, dedupe_key)
 
     job_req = _build_job_req(env_id, spec_rec, body, limits, dedupe_key, pol)
+    if commit_only or body.get("commit_only"):
+        job_req["commit_only"] = True
+    if commit_only:
+        job_req["open_timeout_ms"] = min(int(job_req.get("open_timeout_ms") or 6000), 6000)
     if ikey is not None:
         j, meta = _JOBS.create_ex(client_id, {
             "kind": "browser",
@@ -692,14 +733,16 @@ def _dispatch_send(env_id, env, body, spec_rec, limits, dedupe_key, grounding, d
             m = meta if isinstance(meta, dict) else {}
             if m.get("replayed"):
                 ex_res = m.get("first_result") if isinstance(m.get("first_result"), dict) else {}
+                _rep_st, _rep_rc, _rep_err = derive_outcome(ex_res, "")
+                _rep_ok = bool(_rep_st in ("confirmed", "copied") and m.get("first_ok", ex_res.get("ok", True)))
                 if draft_id:
                     with im_store._tx() as c:
-                        c.execute("UPDATE send_drafts SET updated=?, status=CASE WHEN status='pending' THEN 'sent' ELSE status END WHERE draft_id=?", (now, draft_id))
+                        c.execute("UPDATE send_drafts SET updated=?, status=CASE WHEN status='pending' AND ? THEN 'sent' ELSE status END WHERE draft_id=?", (now, 1 if _rep_st == "confirmed" else 0, draft_id))
                 return {"http": 200, "data": {
-                    "ok": bool(m.get("first_ok", ex_res.get("ok", True))), "replayed": True,
+                    "ok": _rep_ok, "replayed": True, "typed": _rep_st == "typed",
                     "job_id": m.get("job_id"), "step_id": m.get("job_id"),
                     "result": ex_res, "receipt": ex_res.get("receipt") if isinstance(ex_res, dict) else None,
-                    "status": "confirmed" if (ex_res.get("ok") and not ex_res.get("unknown")) else "unknown",
+                    "status": _rep_st, "code": ("" if _rep_ok else (_rep_err or "E_UNKNOWN")),
                 }}
             if m.get("error") == "E_INFLIGHT":
                 return {"http": 409, "data": {
@@ -765,12 +808,24 @@ def _dispatch_send(env_id, env, body, spec_rec, limits, dedupe_key, grounding, d
         "receipt": pub.get("receipt") or {},
         "result": res_d,
     }
+    if outcome == "copied":
+        out["ok"] = True
+        out["manual_copy"] = True
+        out["message"] = "已点击复制按钮（manual_copy 模式）：请去目标 IM 客户端粘贴后手动发送，当前尚未确认送达买家。"
     if not out["ok"]:
         out["unknown"] = outcome == "unknown"
-        out["code"] = "E_UNKNOWN" if outcome == "unknown" else (res_d.get("code") or res_d.get("error") or ("E_CANCELLED" if outcome == "cancelled" else "E_SEND_FAILED"))
+        out["typed"] = (outcome == "typed")
+        out["code"] = "E_UNKNOWN" if outcome == "unknown" else ("E_SEND_TYPED_NOT_SENT" if outcome == "typed" else (res_d.get("code") or res_d.get("error") or ("E_CANCELLED" if outcome == "cancelled" else "E_SEND_FAILED")))
         out["error_code"] = out["code"]
         out["error"] = "cancelled_after_send" if err_s == "cancelled_after_send" else (res_d.get("error") or ("E_UNKNOWN" if outcome == "unknown" else "E_SEND_FAILED"))
         out["retryable"] = False
+        _msg_im = {
+            "typed": "文字已填入输入框，但最后一步没有发出去（发送按钮未生效/禁用/未点击或回车无效）。输入框原文已保留，可在未发送提醒面板一键安全补发，或重开草稿。",
+            "unknown": "发送结果未知：确认窗口内没看到新的对方可见发送气泡。请先用「只读对账核实」查会话是否收到，切勿盲目重发。",
+            "cancelled": "发送在点击前被取消，未发送。",
+            "failed": "发送未执行/未发出（%s）。" % str(out["code"]),
+        }
+        out["message"] = _msg_im.get(outcome, "发送未完成：" + str(out["code"]))
     return {"http": 200, "data": out}
 
 
@@ -1320,10 +1375,600 @@ def evaluate_reconcile(row, messages, spec=None, window_s=120.0, final=False, no
 # GET / POST handlers for /api/ext/im/ (chained after im_store.handle_*)
 # ---------------------------------------------------------------------------
 
+# BP_STUCK_GUARD_V1 BEGIN —— 「填字未发送 / 结果未知 / 复制待发送」可见性与安全补发引擎
+# 核心安全不变量：
+# 1) typed（字在输入框、未产生新外发气泡）绝不伪装成 unknown，也不上永久幂等锁；
+# 2) 补发前必须先过两道独立闸门（服务端只读 im_read 确认会话无原文 + 页面 commit_only 再次核对输入框仍是原文），否则绝不点击；
+# 3) unknown / needs_reconcile 默认拒绝补发，必须先对账或由运营显式核实未发出，从结构上防止重复发消息。
+
+import threading as _sg_threading
+
+_SG_COMMIT_LOCK = _sg_threading.RLock()
+_SG_COMMIT_INFLIGHT = set()
+
+
+def _sg_loads(v, default=None):
+    if isinstance(v, dict):
+        return dict(v)
+    try:
+        r = json.loads(v or "")
+        return r if isinstance(r, dict) else (default if default is not None else {})
+    except Exception:
+        return default if default is not None else {}
+
+
+def _is_typed_row(row):
+    if not row:
+        return False
+    st = str(row.get("status") or "")
+    if st == "typed":
+        return True
+    rc = _sg_loads(row.get("receipt_json"), {})
+    if rc.get("attention_dismissed") or rc.get("superseded_by"):
+        return False
+    err = str(row.get("error") or "")
+    # 兼容旧库：历史上 imSend 已返回 E_SEND_TYPED_NOT_SENT / receipt.state="typed"，
+    # 但被 derive_outcome 错误归并进 status='unknown' 的行，自动还原为 typed 显示出来，无需改库迁移。
+    if st in ("unknown", "failed"):
+        if err == "E_SEND_TYPED_NOT_SENT":
+            return True
+        if rc.get("state") == "typed" or rc.get("evidence") in ("composer_still_contains_text", "composer_still_contains_text_button_disabled", "composer_still_contains_text_not_clicked"):
+            return True
+    return False
+
+
+def _effective_send_status(row):
+    if _is_typed_row(row):
+        return "typed"
+    return str((row or {}).get("status") or "")
+
+
+def _release_job_idem(row, statuses=("unknown", "failed")):
+    """释放该 im_sends 对应任务的幂等占位（限定本任务 job_id / idem 五元组，绝不碰其它任务或 done）。"""
+    if _RS is None or not row:
+        return 0
+    jid = str(row.get("job_id") or "")
+    ph = ",".join("?" for _ in statuses)
+    removed = 0
+    try:
+        with _RS._tx() as c:
+            if row.get("idem_json"):
+                k = json.loads(row["idem_json"])
+                if isinstance(k, list) and len(k) == 5:
+                    cur = c.execute(
+                        "DELETE FROM idempotency WHERE env_id=? AND account_id=? AND operation=? AND peer_id=? AND dedupe_key=? "
+                        "AND status IN (%s)" % ph,
+                        tuple(k) + tuple(statuses))
+                    removed += cur.rowcount or 0
+            if jid:
+                cur = c.execute(
+                    "DELETE FROM idempotency WHERE job_id=? AND status IN (%s)" % ph,
+                    tuple([jid] + list(statuses)))
+                removed += cur.rowcount or 0
+    except Exception:
+        pass
+    return removed
+
+
+def _mark_superseded(old_send_id, new_send_id, note=""):
+    try:
+        with im_store._tx() as c:
+            r = c.execute("SELECT receipt_json FROM im_sends WHERE send_id=?", (old_send_id,)).fetchone()
+            rc = _sg_loads(r[0] if r else None, {})
+            rc["attention_dismissed"] = True
+            rc["superseded_by"] = str(new_send_id or "")
+            if note:
+                rc["superseded_note"] = str(note)[:160]
+            c.execute("UPDATE im_sends SET receipt_json=?, updated=? WHERE send_id=?",
+                      (im_store.canonical_json(rc), time.time(), old_send_id))
+    except Exception:
+        pass
+
+
+def _can_commit_row(row, rc=None):
+    if not row:
+        return False, "记录不存在"
+    st = _effective_send_status(row)
+    rc = rc if rc is not None else _sg_loads(row.get("receipt_json"), {})
+    if rc.get("operator_verified_unsent") and st in ("unknown", "failed", "needs_reconcile"):
+        return True, "运营已核实未发出"
+    if st == "typed":
+        return True, "输入框留有原文"
+    if st == "failed" and not rc.get("cancelled_after_send"):
+        # 明确失败且非点击后取消：commit_only 仍会现场二次核对输入框原文，不匹配则一个像素都不点
+        return True, "明确失败待补"
+    return False, ("结果未知，必须先对账或核实未发出" if st in ("unknown", "needs_reconcile") else "当前状态不可直接补发")
+
+
+def _sg_orphan_unknown_steps(im_jobs):
+    """把 steps 表里状态为 unknown、但没有对应 im_sends 记录的 im_send 步骤也捞出来，避免账本孤岛不可见。"""
+    out = []
+    if _RS is None:
+        return out
+    try:
+        steps = _RS.list_steps(status="unknown", limit=80)
+    except Exception:
+        return out
+    now = time.time()
+    for s in steps:
+        if str(s.get("op") or "") != "im_send":
+            continue
+        jid = str(s.get("job_id") or "")
+        if not jid or jid in im_jobs:
+            continue
+        if now - float(s.get("created") or now) > 7 * 86400:
+            continue
+        out.append({
+            "item_type": "step_unknown", "send_id": "", "job_id": jid, "draft_id": "",
+            "env_id": s.get("env_id") or "", "peer_key": s.get("peer_id") or "",
+            "spec_id": "", "status": "unknown", "effective_status": "unknown",
+            "kind_label": "结果未知·步骤账本",
+            "preview": "im_send 步骤未知（账本行缺失），job=" + jid[:10],
+            "error": "job_timeout_unknown", "created": s.get("created"), "updated": s.get("updated"),
+            "age_s": round(max(0.0, now - float(s.get("created") or now)), 1),
+            "can_commit": False, "commit_reason": "结果未知，须先对账",
+            "can_reopen_draft": False, "can_mark_sent": True, "can_mark_failed": True,
+            "can_reconcile": True, "hint": "步骤账本停在 unknown（扩展超时未回传）。请先核对会话消息后点「标为已发出」或「确认未发出」完成闭环。",
+        })
+    return out
+
+
+def list_attention(limit=60):
+    _ensure_schema()
+    now = time.time()
+    try:
+        limit = max(1, min(200, int(limit or 60)))
+    except Exception:
+        limit = 60
+    with im_store._LOCK:
+        rows = [dict(r) for r in im_store._conn().execute(
+            "SELECT * FROM im_sends WHERE status IN ('typed','unknown','failed','needs_reconcile','copied') "
+            "ORDER BY updated DESC LIMIT 400").fetchall()]
+    items = []
+    copied_items = []
+    im_jobs = set()
+    for r in rows:
+        if r.get("job_id"):
+            im_jobs.add(str(r["job_id"]))
+        rc = _sg_loads(r.get("receipt_json"), {})
+        if rc.get("attention_dismissed") or rc.get("superseded_by"):
+            continue
+        eff = _effective_send_status(r)
+        age = max(0.0, now - float(r.get("created") or now))
+        # 时间窗口按严重度区分，避免远古失败永久占满徽标
+        if eff == "typed" and age > 14 * 86400:
+            continue
+        if eff in ("unknown", "needs_reconcile") and age > 7 * 86400:
+            continue
+        if eff == "failed" and age > 48 * 3600:
+            continue
+        if eff == "copied" and age > 12 * 3600:
+            continue
+
+        can_c, c_reason = _can_commit_row(r, rc)
+        draft_row = None
+        if r.get("draft_id"):
+            draft_row = _get_draft(r["draft_id"], sync=False)
+        d_status = draft_row.get("status") if draft_row else ""
+        reopenable = bool(r.get("draft_id")) and d_status in ("failed", "typed", "cancelled", "unknown", "dispatched", "copied") and eff != "copied"
+        legacy_relabel = (str(r.get("status")) == "unknown" and eff == "typed")
+
+        if eff == "typed":
+            kind_label = "字在输入框·未发出"
+            hint = ("文字已写进会话输入框，但没有出现新的我方消息气泡（错误码 E_SEND_TYPED_NOT_SENT）。"
+                    "可直接点「安全补发」：系统会先只读核对会话没发过，再确认输入框仍是原文后才点发送，绝不重复发。")
+            if legacy_relabel:
+                hint = "（历史兼容识别）" + hint
+        elif eff == "copied":
+            kind_label = "已复制草稿·待去目标 IM 客户端发送"
+            hint = ("该环境的按钮是「复制草稿」，消息还没有发给对方。请点击「复制全文」后到目标 IM 客户端 Ctrl+V 粘贴发送；"
+                    "发完后点「已在页面发出」归档。若仍未发，不要关闭本提醒。")
+        elif eff == "unknown":
+            kind_label = "结果未知·待对账"
+            hint = ("点击后超时且未能确认气泡（输入框内容已变化或扩展超时），消息可能已发也可能未发。"
+                    "为防止重复发送已锁定自动重试：请先点「只读对账核实」查会话，再按对账结果处理。")
+        elif eff == "needs_reconcile":
+            kind_label = "疑似匹配·待人工确认"
+            hint = "会话里出现了相似但不完全一致的回复（如被你改过字）。请核对候选内容后确认已发出，或核实未发出后重开草稿。"
+        else:
+            err = str(r.get("error") or rc.get("error") or "")
+            kind_label = "明确失败·未发出"
+            hint = "本次未确认发出（%s）。可「重开草稿」修改文案后重新审批发送，或在输入框仍有原文时点「安全补发」。" % (err or "未达发送条件")
+
+        item = {
+            "item_type": "im_send", "send_id": r["send_id"], "draft_id": r.get("draft_id") or "",
+            "job_id": r.get("job_id") or "", "env_id": r.get("env_id") or "",
+            "peer_key": r.get("peer_key") or "", "spec_id": r.get("spec_id") or "",
+            "status": r.get("status"), "effective_status": eff,
+            "kind_label": kind_label, "legacy_relabel": legacy_relabel,
+            "text": r.get("text") or "", "preview": summary_text(r.get("text") or "", 80),
+            "text_hash": r.get("text_hash"),
+            "receipt_state": rc.get("state"), "receipt_evidence": rc.get("evidence") or "",
+            "error": r.get("error") or rc.get("error") or "",
+            "created": r.get("created"), "updated": r.get("updated"), "age_s": round(age, 1),
+            "can_commit": can_c, "commit_reason": c_reason,
+            "can_reopen_draft": reopenable, "draft_status": d_status,
+            "can_reconcile": eff in ("unknown", "needs_reconcile", "typed", "failed"),
+            "can_mark_sent": eff in ("unknown", "needs_reconcile", "copied", "typed"),
+            "can_mark_failed": eff in ("unknown", "needs_reconcile"),
+            "hint": hint,
+        }
+        if eff == "copied":
+            copied_items.append(item)
+        else:
+            items.append(item)
+
+    items.extend(_sg_orphan_unknown_steps(im_jobs))
+    rank = {"typed": 0, "needs_reconcile": 1, "unknown": 2, "failed": 3}
+    items.sort(key=lambda x: (rank.get(x["effective_status"], 9), -(float(x.get("updated") or 0))))
+    typed_cnt = sum(1 for x in items if x["effective_status"] == "typed")
+    unk_cnt = sum(1 for x in items if x["effective_status"] in ("unknown", "needs_reconcile"))
+    fail_cnt = sum(1 for x in items if x["effective_status"] == "failed")
+    return {
+        "ok": True, "now": now,
+        "badge_count": len(items),
+        "count": len(items),
+        "typed_count": typed_cnt,
+        "unknown_count": unk_cnt,
+        "failed_count": fail_cnt,
+        "copied_count": len(copied_items),
+        "items": items[:limit],
+        "copied_items": copied_items[:10],
+        "all_count": len(items) + len(copied_items),
+    }
+
+
+def _sg_precheck_thread(row, spec, timeout_s=25.0):
+    """补发前服务端只读 im_read 对账：返回 ('confirmed'|'not_found'|'needs_reconcile'|'error', detail)。"""
+    rbody = {"op": "im_read", "env_id": row["env_id"], "peer_key": row["peer_key"],
+             "limit": 30, "timeout": max(4.0, min(35.0, float(timeout_s or 25.0)))}
+    if row.get("spec_id"):
+        rbody["spec_id"] = row["spec_id"]
+    last = None
+    for attempt in range(2):
+        d, code = im_store.invoke_primitive(rbody)
+        if code == 200 and isinstance(d, dict) and d.get("ok") and isinstance(d.get("messages"), list):
+            dec = evaluate_reconcile(row, d["messages"], spec=spec, window_s=1e12, final=False)
+            st = dec.get("state")
+            if st == "confirmed":
+                return "confirmed", dec
+            if st == "needs_reconcile":
+                return "needs_reconcile", dec
+            return "not_found", {"count": len(d["messages"])}
+        last = {"code": code, "detail": d if isinstance(d, dict) else str(d)[:200]}
+        if attempt == 0:
+            time.sleep(0.6)
+    return "error", last or {}
+
+
+def handle_commit_typed(body):
+    body = body if isinstance(body, dict) else {}
+    _ensure_schema()
+    sid = str(body.get("send_id") or "")
+    if not sid:
+        return _err("E_SEND_ID_REQUIRED", 400, "缺少 send_id。")
+    with _SG_COMMIT_LOCK:
+        if sid in _SG_COMMIT_INFLIGHT:
+            return _err("E_COMMIT_INFLIGHT", 409, "该条补发正在执行中，请勿重复点击。", retryable=True)
+        _SG_COMMIT_INFLIGHT.add(sid)
+    try:
+        row = get_send(send_id=sid, sync=True)
+        if row is None:
+            return _err("E_SEND_UNKNOWN", 404, "未找到该发送记录。")
+        if row.get("status") == "confirmed":
+            return {"ok": True, "status": "confirmed", "send_id": sid, "already": True,
+                    "message": "该条消息已是 confirmed（已确认发出），未执行任何点击。"}, 200
+        can_c, c_reason = _can_commit_row(row)
+        if not can_c:
+            return _err("E_MUST_RECONCILE_FIRST", 409, c_reason,
+                        status=row.get("status"), needs_reconcile=True, retryable=False)
+
+        env_id = str(row.get("env_id") or "")
+        env = _RS.get_env(env_id) if _RS is not None else None
+        if not env:
+            return _err("E_ENV_UNKNOWN", 404, "目标环境不存在，未执行补发。")
+        spec_rec = im_store.get_spec_record(row.get("spec_id")) if row.get("spec_id") else None
+        if not spec_rec or not spec_rec.get("spec"):
+            return _err("E_NO_SPEC", 404, "未找到该消息对应的 IM 规格，未执行补发。")
+        spec = spec_rec["spec"]
+        if str((spec.get("input") or {}).get("sendMode") or "").lower() == "manual_copy":
+            return _err("E_MANUAL_COPY_ONLY", 409, "该环境是人工复制模式，请复制全文到目标 IM 客户端粘贴发送，不能自动补点。")
+
+        pol = get_policy(env_id)
+        gerr = _RS.gate(env, "im_send", spec_id=spec_rec["id"], spec_min_version=spec_rec["min_version"]) if _RS is not None else None
+        if gerr:
+            return dict(gerr, ok=False, code=gerr.get("error") or "E_ENV_GATE"), 409
+
+        text = str(row.get("text") or "")
+        forbid = list(pol.get("forbid_words") or [])
+        low = text.lower()
+        if any(w and str(w).lower() in low for w in forbid):
+            return _err("E_FORBIDDEN_TEXT", 403, "文案命中黑名单，拒绝补发。")
+        limits = dict(DEFAULT_LIMITS)
+        limits.update(pol.get("limits") or {})
+        if limits.get("maxMsgLen") and len(text) > int(limits["maxMsgLen"]):
+            return _err("E_LIMIT", 400, "文案超过 maxMsgLen 限制。", limit="maxMsgLen")
+
+        # 闸门 1：服务端只读 im_read 预检（浏览器不在线 / 读不到会话 → 拒绝补发，绝不盲点）
+        pc_state, pc_info = _sg_precheck_thread(row, spec, timeout_s=float(body.get("precheck_timeout") or 25.0))
+        if pc_state == "confirmed":
+            m = (pc_info.get("match") or {}) if isinstance(pc_info, dict) else {}
+            rc = {"state": "sent", "text_hash": row["text_hash"], "chars": len(text), "at": m.get("ts") or int(time.time()),
+                  "message_id": m.get("message_id") or None, "preview": summary_text(text, 40),
+                  "evidence": "pre_commit_reconcile_im_read", "reconciled": True}
+            now = time.time()
+            with im_store._tx() as c:
+                c.execute("UPDATE im_sends SET status='confirmed', receipt_json=?, error='', updated=?, finished_at=? WHERE send_id=?",
+                          (im_store.canonical_json(rc), now, now, sid))
+            if row.get("draft_id"):
+                with im_store._tx() as c:
+                    c.execute("UPDATE send_drafts SET status='sent', updated=?, result_json=? WHERE draft_id=? AND status<>'rejected'",
+                              (now, im_store.canonical_json({"ok": True, "receipt": rc, "reconciled": True}), row["draft_id"]))
+            _release_job_idem(row, statuses=("unknown", "failed"))
+            return {"ok": True, "status": "confirmed", "send_id": sid, "precheck_already_sent": True,
+                    "message_id": m.get("message_id") or None, "receipt": rc,
+                    "message": "补发前只读核对发现该消息已经在会话里（此前已发出），已直接归档，未重复点击。"}, 200
+        if pc_state == "needs_reconcile":
+            cand = ((pc_info or {}).get("candidate") or {}) if isinstance(pc_info, dict) else {}
+            return _err("E_NEEDS_RECONCILE", 409, "补发前核对发现会话里有相似候选回复，请先人工确认是否已发，拒绝盲目补发。",
+                        candidate=cand.get("preview") or summary_text(cand.get("text") or "", 50))
+        if pc_state != "not_found":
+            return _err("E_PRECHECK_READ_FAILED", 409, "补发前只读核对会话未成功（环境可能离线或标签页未连接）。为防止重复发消息，本次未点击任何按钮。",
+                        detail=pc_info)
+
+        # 闸门 2 准备：用新 dedupe_key 派发 commit_only=True 任务（页面端再次核对输入框原文==草稿后才点击）
+        acct = str(env.get("account_id") or env_id)
+        base_dk = str(row.get("dedupe_key") or ("commit_" + sid))
+        commit_dk = (base_dk[:100] + ":c" + hashlib.sha1(("%s|%s|%s" % (sid, time.time(), uuid.uuid4().hex)).encode("utf-8")).hexdigest()[:10])
+        send_body = {
+            "env_id": env_id, "peer_key": row["peer_key"], "text": text,
+            "dedupe_key": commit_dk, "spec_id": spec_rec["id"],
+            "account_id": acct, "allow_burst": True,
+            "open_timeout_ms": 6000,
+            "confirm_timeout_ms": body.get("confirm_timeout_ms") or 6500,
+        }
+        if body.get("tab_id") is not None:
+            send_body["tab_id"] = body.get("tab_id")
+        orig_did = str(row.get("draft_id") or body.get("draft_id") or "")
+        if not orig_did:
+            try:
+                _drows = [dict(r) for r in im_store._conn().execute(
+                    "SELECT draft_id FROM send_drafts WHERE env_id=? AND peer_key=? AND text_hash=? AND status IN ('typed','unknown','failed','dispatched') ORDER BY created DESC LIMIT 2",
+                    (env_id, row.get("peer_key") or "", row.get("text_hash") or "")).fetchall()]
+                if len(_drows) == 1:
+                    orig_did = str(_drows[0].get("draft_id") or "")
+            except Exception:
+                pass
+        res = _dispatch_send(env_id, env, send_body, spec_rec, limits, commit_dk,
+                             grounding=[], draft_id=(orig_did or None), allow_burst=True, timeout_s=32.0, pol=pol, commit_only=True)
+        out = dict(res.get("data") or {})
+        new_sid = out.get("send_id") or ""
+        new_row = get_send(send_id=new_sid, sync=False) if new_sid else None
+        final_status = (new_row.get("status") if new_row else out.get("status")) or out.get("status") or "unknown"
+
+        # 旧行标记已被本次补发取代（新行已继承 draft_id 与任务状态，统一承担后续提醒与操作入口）
+        if new_row and final_status in ("confirmed", "typed", "copied", "failed", "unknown"):
+            _mark_superseded(sid, new_sid, "replaced by commit_only")
+        if final_status == "confirmed" and orig_did:
+            with im_store._tx() as c:
+                c.execute("UPDATE send_drafts SET status='sent', job_id=?, updated=? WHERE draft_id=? AND status NOT IN ('rejected','expired')",
+                          (new_row.get("job_id") if new_row else None, time.time(), orig_did))
+
+        msg_map = {
+            "confirmed": ("补发成功：已在会话消息列表中确认到这条回复。", True),
+            "copied": ("已复制草稿，请切换到目标 IM 客户端粘贴并发送。", False),
+            "typed": ("补发后文字仍留在输入框未发出（可能按钮禁用、页面拦截或焦点不在输入框）。现场文字已原样保留，可再试一次或打开会话手动发送。", False),
+            "failed": ("本次未点发送：输入框里的内容已不是原草稿（E_COMPOSER_CHANGED），或发送按钮不可用。未产生任何点击。", False),
+            "unknown": ("补发结果未知（超时未回执）。已停止自动重试，请点「只读对账核实」查会话是否收到，切勿直接重复重发。", False),
+            "cancelled": ("补发任务已被取消（动作前取消，未发送）。", False),
+        }
+        mtxt, ok_flag = msg_map.get(final_status, ("补发结束，状态：%s" % final_status, final_status == "confirmed"))
+        out.update({
+            "ok": bool(ok_flag), "status": final_status, "effective_status": final_status,
+            "previous_send_id": sid, "send_id": new_sid or sid,
+            "message": mtxt, "commit_only": True, "precheck": "not_found_in_thread",
+            "receipt": ((new_row.get("receipt_json") and _sg_loads(new_row.get("receipt_json"), {})) if new_row else None) or out.get("receipt") or {},
+        })
+        if final_status == "failed":
+            nr_err = str((new_row or {}).get("error") or out.get("code") or "")
+            out["code"] = nr_err or "E_COMPOSER_CHANGED"
+            out["error_code"] = out["code"]
+            if nr_err == "E_COMPOSER_CHANGED":
+                out["message"] = "现场核对发现输入框内容已被改动或清空（不是原草稿原文），为避免发错内容未点击任何按钮。可用「重开草稿改字」重新编辑发送。"
+            elif nr_err == "E_SEND_BUTTON_DISABLED":
+                out["message"] = "页面的发送按钮当前仍是禁用状态（disabled），没有执行点击。请检查是否有图片/附件正在上传或必填项未完成。"
+        return out, 200
+    finally:
+        with _SG_COMMIT_LOCK:
+            _SG_COMMIT_INFLIGHT.discard(sid)
+
+
+def handle_reopen_draft(body):
+    body = body if isinstance(body, dict) else {}
+    _ensure_schema()
+    did = str(body.get("draft_id") or "")
+    sid = str(body.get("send_id") or "")
+    row = get_send(send_id=sid, sync=False) if sid else None
+    if row and not did:
+        did = str(row.get("draft_id") or "")
+    d = _get_draft(did, sync=False) if did else None
+    if d is None:
+        return _err("E_DRAFT_NOT_FOUND", 404, "未找到关联草稿（该消息可能为直发，无草稿记录）。可用「安全补发」或手动输入。")
+    if d.get("status") == "pending":
+        return {"ok": True, "draft": _public_draft(d), "reopened": False, "message": "该草稿已在待审列表中，可直接编辑并批准发送。"}, 200
+    if d.get("status") == "sent":
+        return _err("E_DRAFT_ALREADY_SENT", 409, "该草稿已确认发出（status=sent），不能重开。如需发新内容请新建草稿。")
+    now = time.time()
+    pol = get_policy(d.get("env_id")) if d.get("env_id") else DEFAULT_POLICY
+    ttl = float(pol.get("needs_human_ttl_s") or 3600)
+    new_dk = str(d.get("dedupe_key") or did)[:100] + ":r" + uuid.uuid4().hex[:8]
+    with im_store._tx() as c:
+        c.execute(
+            "UPDATE send_drafts SET status='pending', job_id=NULL, dedupe_key=?, updated=?, decided_at=NULL, decided_by='reopen', "
+            "expires_at=? WHERE draft_id=? AND status<>'rejected'",
+            (new_dk, now, now + ttl, did))
+        c.execute("UPDATE send_drafts SET result_json=? WHERE draft_id=?",
+                  (im_store.canonical_json({"ok": False, "reopened_from": d.get("status"), "reopened_at": now}), did))
+    # 释放该草稿历史所有未确认发送的幂等锁
+    try:
+        with im_store._LOCK:
+            srows = [dict(r) for r in im_store._conn().execute(
+                "SELECT * FROM im_sends WHERE draft_id=? AND status IN ('unknown','failed','typed')", (did,)).fetchall()]
+        for sr in srows:
+            _release_job_idem(sr, statuses=("unknown", "failed"))
+    except Exception:
+        pass
+    if row:
+        _release_job_idem(row, statuses=("unknown", "failed"))
+        if row.get("send_id"):
+            _mark_superseded(row["send_id"], "reopened_draft:" + did, "operator reopened draft for editing")
+    d2 = _get_draft(did, sync=False)
+    return {"ok": True, "draft": _public_draft(d2), "reopened": True,
+            "message": "草稿已重开为「待审」并回到待审列表，可编辑文案后点「批准发送」。注意：若旧文字仍在页面输入框，正常发送会先清空再填入新文案。"}, 200
+
+
+def _sg_update_receipt_flags(send_id, flags):
+    with im_store._tx() as c:
+        r = c.execute("SELECT receipt_json FROM im_sends WHERE send_id=?", (send_id,)).fetchone()
+        rc = _sg_loads(r[0] if r else None, {})
+        rc.update(flags)
+        c.execute("UPDATE im_sends SET receipt_json=?, updated=? WHERE send_id=?",
+                  (im_store.canonical_json(rc), time.time(), send_id))
+        return rc
+
+
+def handle_attention_action(body):
+    """运营显式人工处置：dismiss / undismiss / mark_sent / mark_failed。全部写审计字段，绝不伪造会话证据。"""
+    body = body if isinstance(body, dict) else {}
+    _ensure_schema()
+    act = str(body.get("action") or "").strip()
+    sid = str(body.get("send_id") or body.get("id") or "")
+    jid = str(body.get("job_id") or "")
+    note = str(body.get("note") or body.get("reason") or "")[:200]
+    now = time.time()
+
+    # 支持只给 job_id 的 steps 账本孤岛行
+    if not sid and jid:
+        if act == "mark_failed":
+            if _RS is not None:
+                _RS.step_reconcile(jid, "failed", {"ok": False, "reconciled": True, "operator_note": note or "operator confirmed not sent"}, "operator_mark_failed")
+            return {"ok": True, "action": act, "job_id": jid, "status": "failed",
+                    "message": "已将该步骤标记为「明确失败·未发出」，幂等占位已释放。"}, 200
+        if act == "mark_sent":
+            if _RS is not None:
+                _RS.step_reconcile(jid, "confirmed", {"ok": True, "reconciled": True, "receipt": {"state": "sent"}, "operator_note": note or "operator confirmed sent"}, "operator_mark_sent")
+            return {"ok": True, "action": act, "job_id": jid, "status": "confirmed",
+                    "message": "已将该步骤标记为「已发出」并归档。"}, 200
+
+    row = get_send(send_id=sid, sync=False) if sid else None
+    if row is None:
+        return _err("E_SEND_UNKNOWN", 404, "未找到该发送记录。")
+    sid = row["send_id"]
+
+    if act == "dismiss":
+        _sg_update_receipt_flags(sid, {"attention_dismissed": True, "dismissed_at": now, "dismiss_note": note})
+        return {"ok": True, "action": "dismiss", "send_id": sid, "status": row.get("status"),
+                "message": "已关闭本条提醒（账本真实状态仍为 %s，未伪造成已发送；仅不再显示在待处理提醒中）。" % row.get("status")}, 200
+    if act == "undismiss":
+        _sg_update_receipt_flags(sid, {"attention_dismissed": False})
+        return {"ok": True, "action": "undismiss", "send_id": sid, "status": row.get("status"),
+                "message": "已恢复提醒。"}, 200
+
+    if act == "mark_sent":
+        rc = {"state": "sent", "text_hash": row.get("text_hash"), "chars": len(str(row.get("text") or "")),
+              "at": int(now), "message_id": None, "preview": summary_text(row.get("text") or "", 40),
+              "evidence": "operator_manual_attest_sent", "manual_attest": True, "operator_note": note}
+        with im_store._tx() as c:
+            c.execute("UPDATE im_sends SET status='confirmed', receipt_json=?, error='', updated=?, finished_at=? WHERE send_id=?",
+                      (im_store.canonical_json(rc), now, now, sid))
+            if row.get("draft_id"):
+                c.execute("UPDATE send_drafts SET status='sent', updated=?, result_json=? WHERE draft_id=? AND status<>'rejected'",
+                          (now, im_store.canonical_json({"ok": True, "receipt": rc, "manual_attest": True}), row["draft_id"]))
+        if _RS is not None and row.get("job_id"):
+            try:
+                st = _RS.step_get(row["job_id"]) or {}
+                if st.get("status") not in ("cancelled", "confirmed", "completed"):
+                    _RS.step_transition(row["job_id"], "confirmed", result={"ok": True, "receipt": rc, "manual_attest": True}, reason="operator_mark_sent")
+            except Exception:
+                pass
+        _release_job_idem(row, statuses=("unknown", "failed"))
+        return {"ok": True, "action": "mark_sent", "send_id": sid, "status": "confirmed",
+                "message": "已按你的确认归档为「已发出」，账本证据标记为 operator_manual_attest_sent（运营人工确认）。"}, 200
+
+    if act == "mark_failed":
+        rc_old = _sg_loads(row.get("receipt_json"), {})
+        rc = {"state": "failed", "text_hash": row.get("text_hash"), "evidence": "operator_confirmed_not_sent",
+              "operator_verified_unsent": True, "operator_note": note, "prev_receipt_state": rc_old.get("state")}
+        with im_store._tx() as c:
+            c.execute("UPDATE im_sends SET status='failed', receipt_json=?, error='E_OPERATOR_CONFIRMED_NOT_SENT', updated=?, finished_at=? WHERE send_id=?",
+                      (im_store.canonical_json(rc), now, now, sid))
+            if row.get("draft_id"):
+                c.execute("UPDATE send_drafts SET status='failed', updated=? WHERE draft_id=? AND status<>'rejected'",
+                          (now, row["draft_id"]))
+        if _RS is not None and row.get("job_id"):
+            try:
+                st = _RS.step_get(row["job_id"]) or {}
+                if st.get("status") not in ("cancelled", "confirmed", "completed", "failed"):
+                    _RS.step_transition(row["job_id"], "failed", result={"ok": False, "error": "E_OPERATOR_CONFIRMED_NOT_SENT", "receipt": rc}, reason="operator_mark_failed")
+            except Exception:
+                pass
+        _release_job_idem(row, statuses=("unknown", "failed"))
+        return {"ok": True, "action": "mark_failed", "send_id": sid, "status": "failed", "operator_verified_unsent": True,
+                "message": "已标记为「确认未发出」，幂等锁已释放。现在可以直接点「安全补发」或「重开草稿改字」。"}, 200
+
+    return _err("E_BAD_ACTION", 400, "action 必须是 dismiss/undismiss/mark_sent/mark_failed 之一。")
+
+
+def handle_reconcile_step(body):
+    """对发送结果做真只读 im_read 对账（走 handle_reconcile 完整账本逻辑），并支持只给 job_id 的步骤孤岛。"""
+    body = body if isinstance(body, dict) else {}
+    _ensure_schema()
+    jid = str(body.get("job_id") or "")
+    sid = str(body.get("send_id") or "")
+    row = get_send(send_id=sid, sync=False) if sid else (get_send(job_id=jid, sync=False) if jid else None)
+    if row is not None:
+        dec_body = {"send_id": row["send_id"], "window_s": float(body.get("window_s") if body.get("window_s") is not None else 1.0),
+                    "final": bool(body.get("final"))}
+        hr_res = handle_reconcile(dec_body)
+        d, code = hr_res if isinstance(hr_res, tuple) else (hr_res, 200)
+        d = dict(d or {})
+        st_out = str(d.get("state") or "")
+        if st_out == "confirmed":
+            d["message"] = "只读核对已在会话消息中找到原文，已更新为已确认发出。"
+        elif st_out == "needs_reconcile":
+            d["message"] = "会话里有相似候选回复，请人工确认是否已发出。"
+        elif st_out == "failed":
+            d["message"] = "只读核对在会话消息中未找到该原文，已更新为明确未发出并释放重发锁。"
+            # typed 行若只读确认会话确实没有，且输入框已空或人工点了对账：标 failed 并释放锁（handle_reconcile 已处理 im_sends）
+            r_after = get_send(send_id=row["send_id"], sync=False) or {}
+            if r_after.get("status") in ("failed", "confirmed"):
+                _release_job_idem(row, statuses=("unknown", "failed"))
+        else:
+            d["message"] = "本次只读核对暂未在会话里找到新回复（消息可能仍卡在输入框未发出，或刚发出尚未同步）。如确认没发出去，可点「安全补发」或「确认未发出」。"
+            # 关键：对 typed 行做只读对账时，evaluate_reconcile 未找到气泡会返回 failed/unknown，
+            # 绝不能把仍卡在输入框的 typed 覆盖成永久 unknown——若 im_sends 被写成 failed 但输入框仍有原文，安全补发照样可用。
+        return d, code
+
+    if not jid:
+        return _err("E_JOB_ID_REQUIRED", 400, "缺少 job_id 或 send_id。")
+    st = _RS.step_get(jid) if _RS is not None else None
+    if not st:
+        return _err("E_STEP_UNKNOWN", 404, "未找到该步骤。")
+    return _err("E_STEP_ORPHAN_READ_HINT", 409, "该步骤没有 im_sends 账本行，请直接对照会话记录后点「标为已发出」或「确认未发出」闭环。")
+
+
 def handle_get(handler, p, qs):
     def q1(k, default=None):
         v = qs.get(k)
         return (v[0] if isinstance(v, list) and v else v) if v is not None else default
+
+    if p == "/api/ext/im/attention":
+        _ensure_schema()
+        try:
+            _lim = max(1, min(200, int(q1("limit") or 60)))
+        except Exception:
+            _lim = 60
+        return handler._json(list_attention(limit=_lim)) or True
 
     if p == "/api/ext/im/policies":
         _ensure_schema()
@@ -1348,7 +1993,11 @@ def handle_get(handler, p, qs):
         sql = "SELECT * FROM send_drafts"
         cond, args = [], []
         if status:
-            cond.append("status=?"); args.append(status)
+            _sts = [s.strip() for s in status.split(",") if s.strip()]
+            if len(_sts) == 1:
+                cond.append("status=?"); args.append(_sts[0])
+            elif _sts:
+                cond.append("status IN (" + ",".join("?" for _ in _sts) + ")"); args.extend(_sts)
         if eid:
             cond.append("env_id=?"); args.append(eid)
         if cond:
@@ -1435,6 +2084,16 @@ def handle_post(handler, p, body):
 
     if p == "/api/ext/im/reconcile":
         out, code = handle_reconcile(body)
+        return handler._json(out, code=code) or True
+
+    if p in ("/api/ext/im/attention", "/api/ext/im/commit_typed", "/api/ext/im/reopen_draft", "/api/ext/im/reconcile_step"):
+        _sg_fn = {
+            "/api/ext/im/attention": handle_attention_action,
+            "/api/ext/im/commit_typed": handle_commit_typed,
+            "/api/ext/im/reopen_draft": handle_reopen_draft,
+            "/api/ext/im/reconcile_step": handle_reconcile_step,
+        }[p]
+        out, code = _sg_fn(body)
         return handler._json(out, code=code) or True
 
     return False

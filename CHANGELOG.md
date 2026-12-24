@@ -2,6 +2,13 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.39.1 — Web Studio, Stuck-Send Guard, Cycle-Breaker `step_id` Fix & Reliability Hardening
+
+- **Dead-loop cycle-breaker fix (`server/ext_api.py`)**: added `step_id` and `task_id` to `_FP_DROP_KEYS` so unique per-step ledger IDs no longer randomize result fingerprints and silently disable `stall_limit` / multi-step cycle detection (regression-verified: 3 identical unchanged clicks trip `stall_limit=3` immediately).
+- **Anti-loop & stop reliability (from v0.38.x)**: `repeat_limit` (default `3`) stops repeated identical actions with the same payload across tabs/pages, automatic per-conversation write-op dedupe guard (`ai:sha1(conv|op|args)`), cooperative `_wait_with_stop` cancellation pushing `queue_cancel` immediately, `_js_syntax_check`, and `POST /api/ext/steps/reconcile`.
+- **Web Studio (`server/studio_planner.py`, `extension/studio_lab.*`, `artifact_studio_page.js`, `studio_main_eval.js`)**: live visual artifact inspection, inline HTML/chart patching (`patch_ops` / `html_content`), version history & rollback (`/api/ext/artifact/meta|versions|update|rollback|studio/plan`), and sandboxed `allow_frame` preview.
+- **Stuck-Send Guard (`BP_STUCK_GUARD_V1`)**: distinguishes `typed` (text in composer, not sent) from `unknown` (uncertain outcome) without permanently locking idempotency; adds toolbar orange badge, side-panel unconfirmed-send banner, Hub floating attention card (`hub_studio.py`), safe `/api/ext/im/commit_typed` 5-gate recovery, CDP trusted click/Enter with controlled retry, `manual_copy` mode, and `browser_type` `submit=true` readback fix to prevent duplicate typing.
+
 ## v0.37.6 — Clean model switcher: no implicit local Ollama sources by default
 
 - **No implicit `127.0.0.1:11434` group**: `_load_model_presets()` no longer injects a local Ollama source when no external presets are configured, so local Ollama models installed on a server never appear in the model picker unless explicitly listed in `model_presets.json` / `BP_MODEL_PRESETS` (or opted in via top-level `"auto_local_ollama": true`). Custom URL/Key input remains available in the picker.
@@ -27,7 +34,7 @@ All notable changes to BrowserPilot are documented here.
 
 - `im_engine.js`: `spec.list.activeClass` lets a remote IM spec declare a custom active conversation class (e.g. `on`) in addition to `active`/`selected`/`is-active`/`is-selected`/`aria-selected`, so `currentPeerKey` resolves the active conversation straight from DOM.
 - `im_engine.js`: list scroll-settle and thread-change signatures also include `data-key` (in addition to `data-peer`/`data-id`), supporting virtualized IM lists keyed by `data-key`.
-- Internal deployments can push site-specific IM specs (such as a 千牛 AI 副驾 workbench spec) via `POST /api/ext/im/specs` (HMAC-signed, `min_extension` gated) and pull them via `_imPullRemoteSpecs()` without rebuilding the open package (built-in packages remain leak-audit clean).
+- Internal deployments can push site-specific IM specs via `POST /api/ext/im/specs` (HMAC-signed, `min_extension` gated) and pull them via `_imPullRemoteSpecs()` without rebuilding the open package (built-in packages remain leak-audit clean).
 
 ## v0.37.2 — Hub Draft Approval UX, Read-only Lease Recovery & Real-Browser Verification
 

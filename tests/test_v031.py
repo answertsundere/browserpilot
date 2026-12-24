@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -39,7 +40,7 @@ for _p in (os.path.join(ROOT, "server"), ROOT):
 def test_v031_contracts():
     import ext_api as api
 
-    assert api.VERSION == "0.37.6", api.VERSION
+    assert re.fullmatch(r"\d+\.\d+\.\d+", api.VERSION), api.VERSION
 
     def props_of(tool_name):
         for t in api.TOOLS:
@@ -86,7 +87,7 @@ def test_v031_contracts():
                 {"id": "tc_hr1", "type": "function", "function": {"name": "browser_click", "arguments": json.dumps({"selector": "#buy"})}}
             ]}}
 
-        def fake_relay(client_id, job, emit=None, label=""):
+        def fake_relay(client_id, job, emit=None, label="", **kw):
             relay_calls["n"] += 1
             return {"ok": False, "error": "cooldown_active", "needs_human": "cooldown", "cooldown": True,
                     "host": "shop.example.org", "cooldown_until": int(time.time() * 1000) + 600000, "cooldown_sec": 600}
