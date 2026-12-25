@@ -2,6 +2,13 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.39.5 — Raw HTML Artifact Rescue, `max_tokens=16384` & Truncation Detection
+
+- **Hard `create_artifact` routing rules (`server/ext_api.py`)**: strengthens `OPEN_SYSTEM_PROMPT` item 8 and the `create_artifact` tool description to require calling `create_artifact(kind="html", ...)` for web pages/dashboards instead of dumping raw HTML/CSS/JS source into chat text.
+- **Higher output budget (`server/ext_api.py`)**: raises default `max_tokens` from `8192` to `16384` so thinking models can emit complete single-page HTML apps and long tables without cutting off mid-CSS.
+- **`finish_reason` tracking (`server/ext_api.py`)**: tracks `finish_reason` / `done_reason` across both streaming and non-streaming OpenAI and Ollama responses.
+- **Automatic raw HTML rescue & truncation guard (`server/ext_api.py`, `extension/sidepanel.js`)**: complete raw HTML documents dumped in chat are auto-converted into live preview `create_artifact` cards; truncated raw HTML triggers a single corrective nudge to re-emit via `create_artifact` (emitting `reset_stream: true` so the side panel clears transiently streamed CSS); other `finish_reason="length"` replies append a visible truncation warning instead of silently claiming completion.
+
 ## v0.39.4 — Web Studio Comparison Board, Embed Dock & Eval Wrapper Fixes
 
 - **Embedded Studio dock collapse (`extension/artifact_studio_page.js`, `extension/studio_lab.js`)**: treat every non-top frame (`!IS_TOP`) as `EMBED` mode and pass `&studio_embed=1` on comparison iframe URLs so branch comparison previews collapse to a tiny corner pill instead of covering the page with full floating docks.

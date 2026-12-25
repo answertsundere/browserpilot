@@ -31,7 +31,7 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.39.4"
+VERSION = "0.39.5"
 CFG_FILE = os.environ.get("BP_CONFIG_FILE") or os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",
@@ -39,7 +39,7 @@ CFG = {
     "ai_protocol": "openai",
     "ai_api_key": "",
     "model": "gpt-4o",
-    "max_tokens": 8192,
+    "max_tokens": 16384,
     "vision_enabled": True,
     "dash": "http://127.0.0.1:18765",
     "job_timeout": 150,
@@ -114,7 +114,7 @@ Core workflow & rules:
 5. Autonomous fallback: whenever an automated fallback exists (e.g. clicking "Next" across pages, switching from empty `browser_eval` to `browser_extract`/`browser_snapshot`/`browser_vision`), execute it autonomously to completion instead of stopping to ask the user to choose options. Only pause for human-only gates (CAPTCHA, SMS, QR login, payment, or unknown credentials).
 6. For multi-tab or multi-item tasks, keep track of `tab_id` and systematically iterate through items instead of giving up early.
 7. Use `browser_vision` when visual layout, overlapping modals, or icon-only buttons cannot be reliably located from DOM text.
-8. When the user asks to create charts (line/bar/area/pie/donut — line charts strictly use straight line segments), Excel workbooks (`.xlsx` + CSV), executive HTML reports/dashboards, or custom HTML pages, call `create_artifact`. 修改已经生成过的网页/图表HTML/报表（用户提供 artifact_id，或当前对话里刚生成过网页交付物）时，必须优先给 `create_artifact` 传 `artifact_id` 以及 `patch_ops`（replace 精确字符串替换需保证 old 在当前 HTML 中原样存在；追加样式用 append_css；追加交互脚本用 append_js）或完整 `html_content` 来原地更新，这样已打开的预览页会自动实时刷新且不会新建卡片；只有全新网页才不传 `artifact_id`。
+8. When the user asks to create charts (line/bar/area/pie/donut — line charts strictly use straight line segments), Excel workbooks (`.xlsx` + CSV), executive HTML reports/dashboards, or custom HTML pages, you **MUST** call `create_artifact` (for web pages/dashboards, pass `kind="html"`, `title`, and complete `html_content`) and **MUST NEVER** dump raw HTML/CSS/JS source code directly into the chat reply text. 修改已经生成过的网页/图表HTML/报表（用户提供 artifact_id，或当前对话里刚生成过网页交付物）时，必须优先给 `create_artifact` 传 `artifact_id` 以及 `patch_ops`（replace 精确字符串替换需保证 old 在当前 HTML 中原样存在；追加样式用 append_css；追加交互脚本用 append_js）或完整 `html_content` 来原地更新，这样已打开的预览页会自动实时刷新且不会新建卡片；只有全新网页才不传 `artifact_id`。
 9. When hitting a login page or password field or `login_required`, call `browser_login` immediately to try the local browser vault before asking the user; never open placeholder domains. Only after `browser_login` returns `no_saved_account` or `needs_human` ask the user to log in or save an account, and give a one-sentence resume instruction.
 10. Never fabricate URLs, prices, metrics, or unseen content. Respect active safety guardrails (`readonly` / `confirm` modes and domain locks). Never echo or log passwords, tokens, or sensitive credentials.
 11. Reply concisely in the same language as the user (Chinese or English) with clear Markdown tables when summarizing extracted data.
@@ -1003,6 +1003,36 @@ def _studio_validate_patch_ops(patch_ops):
     return clean, None
 
 
+def _extract_raw_html_doc(text):
+    """Detect raw HTML document dumped directly into chat prose (optional ```html fence).
+    Returns (html_doc, is_complete, title) or ("", False, "") if text is not a raw HTML doc.
+    """
+    s = str(text or "").strip()
+    if not s:
+        return "", False, ""
+    m_fence = re.search(r"```(?:html|htm)?\s*\r?\n([\s\S]*?)(?:\r?\n```|$)", s, re.I)
+    if m_fence:
+        cand = m_fence.group(1).strip()
+        if re.search(r"<!doctype\s+html|<html\b", cand, re.I):
+            s = cand
+    m_start = re.search(r"<!doctype\s+html|<html\b", s, re.I)
+    if not m_start:
+        return "", False, ""
+    doc = s[m_start.start():].strip()
+    # Require real HTML document markers so short prose mentioning "<html>" does not false-trigger.
+    if not re.search(r"<(?:head|style|body)\b|</html\s*>", doc, re.I):
+        return "", False, ""
+    if len(doc) < 40 and not re.search(r"</html\s*>", doc, re.I):
+        return "", False, ""
+    m_end = re.search(r"</html\s*>", doc, re.I)
+    is_complete = bool(m_end)
+    if m_end:
+        doc = doc[:m_end.end()].strip()
+    m_title = re.search(r"<title[^>]*>([\s\S]*?)</title>", doc, re.I)
+    title = re.sub(r"\s+", " ", (m_title.group(1) if m_title else "")).strip()[:80] or "自定义网页"
+    return doc, is_complete, title
+
+
 def t_create_artifact(**kw):
     kw = dict(kw or {})
     aid = str(kw.pop("artifact_id", "") or "").strip().lower()
@@ -1147,7 +1177,7 @@ TOOLS = [
           "table_offset": {"type": "integer", "description": "跳过前 N 张表再抽取（返回 tables_total 大于本次 tables 数量时，用 table_offset=已取张数 翻到后面的表）"}}, []),
     _fn("browser_vision", "【浏览器·编号截图 Set-of-Mark】给当前页面可见可点击元素画红框编号并截图（最多 max_marks 个，默认 24；元素按重要性排序：视口内、主内容、按钮/输入框优先，导航链接降权并去重；存在顶层弹窗时优先标注弹窗内元素并过滤被遮挡的底层元素），截图会展示在侧栏；开启多模态视觉时模型会直接看到带红框编号的截图（同时返回 vw×vh 视口尺寸）。返回 marks 清单 [{i,tag,text,x,y,w,h,main?,frame?}] 以及 total/unmarked/frames。marks 的 i 就是 browser_click 的 index；对无文字图标也可直接用截图中的视口坐标 browser_click(x, y)。",
         {"tab_id": {"type": "integer"}, "max_marks": {"type": "integer", "description": "最多标注几个元素，默认 24，范围 6~40"}}, []),
-    _fn("create_artifact", "Create inline previewable & downloadable artifacts: kind=chart (SVG line/bar/area/pie/donut — line & area strictly use straight segments), excel (multi-sheet .xlsx + UTF-8 BOM CSV), report (single-file responsive HTML dashboard with KPIs, charts, tables & bullet insights), html (custom HTML/CSS/JS interactive page).",
+    _fn("create_artifact", "Create inline previewable & downloadable artifacts: kind=chart (SVG line/bar/area/pie/donut — line & area strictly use straight segments), excel (multi-sheet .xlsx + UTF-8 BOM CSV), report (single-file responsive HTML dashboard with KPIs, charts, tables & bullet insights), html (custom HTML/CSS/JS interactive page with live Web Studio editing). When the user asks to design/build/write a web page, dashboard, or interactive HTML page, you MUST call this tool and MUST NEVER dump raw HTML/CSS/JS source code directly in chat text.",
         {"kind": {"type": "string", "enum": ["chart", "excel", "report", "html"]},
          "title": {"type": "string", "description": "交付物标题"},
          "subtitle": {"type": "string", "description": "可选副标题/口径说明"},
@@ -2352,7 +2382,7 @@ def _openai_chat(messages, tools=True):
         "model": model,
         "messages": _to_openai_messages(messages),
         "stream": stream,
-        "max_tokens": int(CFG.get("max_tokens") or 8192),
+        "max_tokens": int(CFG.get("max_tokens") or 16384),
     }
     if CFG.get("temperature") is not None:
         try:
@@ -2382,14 +2412,16 @@ def _openai_chat(messages, tools=True):
         with _openai_open_with_fallback(url, body, headers) as resp:
             j = json.loads(resp.read().decode("utf-8", "replace"))
         ch = (j.get("choices") or [{}])[0]
+        finish_reason = str(ch.get("finish_reason") or "")
         raw_m = ch.get("message") or {}
         msg = {"role": raw_m.get("role") or "assistant", "content": raw_m.get("content") or ""}
         if raw_m.get("reasoning_content") or raw_m.get("reasoning"):
             msg["thinking"] = str(raw_m.get("reasoning_content") or raw_m.get("reasoning"))
         if raw_m.get("tool_calls"):
             msg["tool_calls"] = raw_m["tool_calls"]
-        return {"message": msg, "_ms": int((time.time() - t) * 1000), "_model": model, "usage": j.get("usage"), "timings": j.get("timings")}
+        return {"message": msg, "_ms": int((time.time() - t) * 1000), "_model": model, "finish_reason": finish_reason, "usage": j.get("usage"), "timings": j.get("timings")}
     msg = {"role": "assistant", "content": ""}
+    finish_reason = ""
     thoughts = []
     tbuf = []
     tbuf_len = 0
@@ -2419,6 +2451,8 @@ def _openai_chat(messages, tools=True):
             if o.get("error"):
                 raise RuntimeError(str(o.get("error")))
             ch = (o.get("choices") or [{}])[0]
+            if ch.get("finish_reason"):
+                finish_reason = str(ch.get("finish_reason"))
             delta = ch.get("delta") or {}
             if delta.get("reasoning_content") or delta.get("reasoning"):
                 rc = str(delta.get("reasoning_content") or delta.get("reasoning"))
@@ -2450,7 +2484,7 @@ def _openai_chat(messages, tools=True):
         msg["tool_calls"] = [tc_map[k] for k in sorted(tc_map)]
     if thoughts:
         msg["thinking"] = "".join(thoughts)
-    return {"message": msg, "_ms": int((time.time() - t) * 1000), "_model": model, "streamed": True}
+    return {"message": msg, "_ms": int((time.time() - t) * 1000), "_model": model, "finish_reason": finish_reason, "streamed": True}
 
 
 _OLLAMA_CAPS = {"items": {}}
@@ -2585,9 +2619,11 @@ def _ollama_chat(messages, tools=True):
             j = json.loads(resp.read().decode("utf-8", "replace"))
         j["_ms"] = int((time.time() - t) * 1000)
         j["_model"] = model
+        j["finish_reason"] = str(j.get("done_reason") or "")
         return j
     # NDJSON 流式（Ollama stream:true）：把分片拼回一条 message 再交给 run_chat；正文增量实时转给侧栏（delta 事件）
     msg = {"role": "assistant", "content": ""}
+    finish_reason = ""
     thoughts = []
     tbuf = []
     tbuf_len = 0
@@ -2630,13 +2666,15 @@ def _ollama_chat(messages, tools=True):
                 _flush_tbuf()
                 calls.extend(m["tool_calls"])
             if o.get("done"):
+                if o.get("done_reason"):
+                    finish_reason = str(o.get("done_reason"))
                 break
     _flush_tbuf()
     if calls:
         msg["tool_calls"] = calls
     if thoughts:
         msg["thinking"] = "".join(thoughts)
-    return {"message": msg, "_ms": int((time.time() - t) * 1000), "_model": model, "streamed": True}
+    return {"message": msg, "_ms": int((time.time() - t) * 1000), "_model": model, "finish_reason": finish_reason, "streamed": True}
 
 
 def _parse_args(s):
@@ -3456,6 +3494,7 @@ def run_chat(client_id, user_text, context, conversation_id, emit, reset=False, 
     max_turn_sec = int(CFG.get("max_turn_sec") or 0)
     _sg_draft = None            # BP_STUCK_GUARD_V1：跟踪「已填入输入框但疑似未点发送」的文字
     _sg_nudge_used = 0          # 自动提醒模型去点发送按钮的次数（最多 1 次，防死循环）
+    _html_rescue_nudge_used = 0 # 0.39.5：截断网页源码纠偏次数（最多 1 次）
     _sg_want_draft_only = bool(re.search(r"(先别发|不要发|暂不发送|只填|只输入|别点发送|不用发送|不要点发送|不需要发送|只填草稿|存草稿)", str(user_text or "")))  # 只从运营原始指令判定草稿意图
     stall_limit = max(2, int(CFG.get("stall_limit") or 4))
     repeat_limit = max(0, int(CFG.get("repeat_limit") if CFG.get("repeat_limit") is not None else 3))
@@ -3524,6 +3563,28 @@ def run_chat(client_id, user_text, context, conversation_id, emit, reset=False, 
                 done = " → ".join(_summarize(s.get("tool") or "", s.get("args") or {}) for s in steps[-4:])
                 content = ("（模型没有返回内容。本轮已执行 %d 步：%s。请换个更具体的说法，或把问题缩小到一步再问）" % (len(steps), done)
                            if steps else "（模型没有返回内容，请换个说法再问一次）")
+            # 0.39.5：网页源码直接吐进正文兜底 & finish_reason=length 截断提示
+            _has_artifact_tool = (use_tools is True) or (isinstance(use_tools, list) and any(((t.get("function") or {}).get("name") == "create_artifact") for t in use_tools))
+            _fin_reason = str(r.get("finish_reason") or "").lower()
+            _raw_html, _raw_complete, _raw_title = _extract_raw_html_doc(content)
+            if _raw_html and _raw_complete and _has_artifact_tool and "create_artifact" in LOCAL_TOOLS:
+                try:
+                    _art_res = LOCAL_TOOLS["create_artifact"](kind="html", title=_raw_title, html_content=_raw_html)
+                except Exception:
+                    _art_res = None
+                if isinstance(_art_res, dict) and _art_res.get("ok"):
+                    steps.append({"tool": "create_artifact", "args": {"kind": "html", "title": _raw_title, "auto_rescued": True}, "status": "ok"})
+                    emit("step", {"tool": "create_artifact", "label": "已自动将正文网页代码转为实时预览交付物", "status": "ok", "seq": len(steps) - 1, "ms": 0, "head": _raw_title, "reset_stream": True})
+                    emit("artifact", _art_res)
+                    content = "已为你生成网页「%s」（ID: `%s`），上方已自动渲染预览卡片，可点击「打开工作室」实时修改或「全屏打开」查看。" % (_art_res.get("title") or _raw_title, _art_res.get("id") or "")
+            elif _raw_html and not _raw_complete and _has_artifact_tool and _html_rescue_nudge_used < 1 and _STOP_TS.get(cid_key, 0) < started and not getattr(emit, "dead", False):
+                _html_rescue_nudge_used += 1
+                emit("step", {"tool": "guard", "label": "检测到网页源码直接输出到正文且被截断，自动改调交付物工坊重生成", "status": "ok", "seq": len(steps), "ms": 0, "head": _raw_title, "reset_stream": True})
+                msgs.append({"role": "assistant", "content": "刚才误将网页源码直接输出到正文且被截断，现在改用 create_artifact 工具重新生成完整可预览网页。"})
+                msgs.append({"role": "user", "content": "【系统纠偏】严禁把 HTML/CSS/JS 源码直接输出在聊天正文！请立刻调用 create_artifact(kind='html', title=..., html_content=...) 工具生成结构精炼、完整闭合（含 </html>）的单文件网页，以便用户在侧栏实时预览和打开网页工作室。"})
+                continue
+            elif _fin_reason == "length" and content:
+                content += "\n\n> ⚠️ 本次回复达到单轮输出上限（max_tokens）被截断，可直接回复「继续」让我接着补全。"
             _sg_draft_only_req = _sg_want_draft_only
             if _sg_draft is not None and not _sg_draft_only_req and _STOP_TS.get(cid_key, 0) < started and not getattr(emit, "dead", False):
                 try:
@@ -4795,7 +4856,7 @@ def handle_get(handler, p, qs):
                    "max_turn_sec": int(CFG.get("max_turn_sec") or 0),
                    "stall_limit": int(CFG.get("stall_limit") or 4),
                    "repeat_limit": int(CFG.get("repeat_limit") if CFG.get("repeat_limit") is not None else 3),
-                   "max_tokens": int(CFG.get("max_tokens") or 8192), "has_api_key": bool(str(CFG.get("ai_api_key") or "").strip()), "skill_auto_heal": bool(CFG.get("skill_auto_heal", True)),
+                   "max_tokens": int(CFG.get("max_tokens") or 16384), "has_api_key": bool(str(CFG.get("ai_api_key") or "").strip()), "skill_auto_heal": bool(CFG.get("skill_auto_heal", True)),
                    "ai_protocol": "openai" if _use_openai() else "ollama",
                    "think": bool(CFG.get("think", True)), "model_routes": dict(CFG.get("model_routes") or {}),
                    "vision_enabled": bool(CFG.get("vision_enabled", True)), "skills_enabled": bool(CFG.get("skills_enabled", True)), "model_fast": str(CFG.get("model_fast") or ""), "model_heal": str(CFG.get("model_heal") or ""),

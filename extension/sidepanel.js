@@ -1873,6 +1873,7 @@
         }
         else if (ev === "step") {
           closeLiveThink(sh);
+          if (data && data.reset_stream) { streamTxt = ""; sh.bub.innerHTML = ""; sh.bub.style.display = "none"; }
           const key = data.seq != null ? data.tool + ":" + data.seq : data.tool;
           proc(sh, key, data.label, data.status, data.ms);
           const bIdx = bbSteps.findIndex((s) => s.tool === data.tool && s.seq === data.seq);
