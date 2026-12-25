@@ -58,7 +58,8 @@ assert '_markTabBad(tid, 6000)' in sw and 'const strikeWin =' in sw, "gentle 2-s
 print("2 sw.js CSP guidance + eval noBadMark + 2-strike 6s breaker: PASS")
 
 # 3) ext_api.py 300-step context budget guard (never splits tool_calls/tool pairs!)
-assert ext_api.VERSION == "0.39.3", ext_api.VERSION
+import re as _re_ver
+assert _re_ver.match(r"^\d+\.\d+\.\d+$", ext_api.VERSION) and tuple(int(x) for x in ext_api.VERSION.split(".")) >= (0, 39, 3), ext_api.VERSION
 assert int(ext_api.CFG.get("max_ctx_chars") or 0) >= 80000
 assert "pressed" in ext_api.SYSTEM_PROMPT and "active" in ext_api.SYSTEM_PROMPT
 
@@ -113,5 +114,5 @@ print("4 sidepanel sticky scroll + live timer + long-run proc folding: PASS")
 
 # 5) manifest version
 mf = json.load(open(os.path.join(ROOT, "extension", "manifest.json"), encoding="utf-8"))
-assert mf["version"] == "0.39.3", mf["version"]
+assert _re_ver.match(r"^\d+\.\d+\.\d+$", mf["version"]) and tuple(int(x) for x in mf["version"].split(".")) >= (0, 39, 3), mf["version"]
 print("V0393 UX TEST ALL PASS")

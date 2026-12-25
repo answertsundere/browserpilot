@@ -190,19 +190,29 @@ def sanitize_html_scripts(html_str: str, js_check: Callable[[str], str | None] |
     return _SCRIPT_RE.sub(_sub, html_str), warnings
 
 
+_STMT_START_RE = re.compile(
+    r"^\s*(?://[^\n]*\n\s*|/\*[\s\S]*?\*/\s*)*(?:return|var|let|const|if|for|while|switch|try|throw|function|async\s+function|class)\b"
+)
+
+
 def normalize_eval_code(code: Any, js_check: Callable[[str], str | None] | None = None) -> tuple[str, str]:
     """Return executable statement body for async wrapper, or ('', error)."""
     js_check = js_check or default_js_check
     c = str(code or "").strip()
     if not c or len(c) > 8000:
         return "", "eval code empty or too long"
+    as_stmt = c if re.search(r"\breturn\b", c) else (c + "\nreturn true;")
     as_expr = "return (\n" + c + "\n);"
+    looks_stmt = bool(_STMT_START_RE.match(c)) or (";" in c and not re.match(r"^\s*\(", c))
+    if looks_stmt:
+        if not js_check(as_stmt):
+            return as_stmt, ""
+        if not js_check(as_expr):
+            return as_expr, ""
+        return "", "eval syntax error"
     if not js_check(as_expr):
         return as_expr, ""
-    as_stmt = c
     if not js_check(as_stmt):
-        if not re.search(r"\breturn\b", c):
-            as_stmt = c + "\nreturn true;"
         return as_stmt, ""
     return "", "eval syntax error"
 

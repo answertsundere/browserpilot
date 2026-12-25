@@ -31,7 +31,7 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.39.3"
+VERSION = "0.39.4"
 CFG_FILE = os.environ.get("BP_CONFIG_FILE") or os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",

@@ -48,7 +48,7 @@
   }
 
   function colUrl(branch) {
-    return dash + "/api/ext/artifact?id=" + AID + "&studio=1&branch=" + branch + "&_r=" + Date.now();
+    return dash + "/api/ext/artifact?id=" + AID + "&studio=1&studio_embed=1&branch=" + branch + "&_r=" + Date.now();
   }
 
   function sendTo(col, cmdObj, timeoutMs = 240000) {
@@ -147,7 +147,7 @@
           '<button class="opentab" title="单独打开这一方案标签页">↗</button>' +
         '</div>' +
         '<div class="col-log"></div>' +
-        '<iframe sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe>';
+        '<div class="col-frame-wrap"><iframe sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe></div>';
       board.appendChild(colDiv);
       const col = {
         idx: i,
@@ -254,6 +254,14 @@
     $("#bStart").disabled = false;
   }
 
+  const bZoom = $("#bZoom");
+  if (bZoom) {
+    bZoom.addEventListener("click", () => {
+      const board = $("#board");
+      const fit = board.classList.toggle("zoom-fit");
+      bZoom.textContent = fit ? "🔍 桌面缩放: 72%" : "🔍 真实尺寸: 100%";
+    });
+  }
   $("#bStart").addEventListener("click", startShow);
   $("#bReloadAll").addEventListener("click", () => {
     for (const col of cols) { col.ready = false; col.stEl.textContent = "重新加载…"; col.iframe.src = colUrl(col.branch); }

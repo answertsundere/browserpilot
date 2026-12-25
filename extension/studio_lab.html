@@ -37,7 +37,9 @@ html,body{margin:0;height:100%;font:13px/1.5 system-ui,-apple-system,"Segoe UI",
 .col-head button{padding:4px 9px;border-radius:7px;font-size:11.5px}
 .col-log{padding:6px 10px;font-size:11px;color:#475569;max-height:88px;overflow:auto;background:#f8fafc;border-bottom:1px solid var(--line);display:none;flex-direction:column;gap:2px}
 .col-log.show{display:flex}
-.col iframe{flex:1;width:100%;border:0;background:#fff;min-height:200px}
+.col-frame-wrap{flex:1;position:relative;overflow:hidden;background:#fff;min-height:200px}
+.col-frame-wrap iframe{width:100%;height:100%;border:0;background:#fff;display:block}
+.board.zoom-fit .col-frame-wrap iframe{width:138.89%;height:138.89%;transform:scale(0.72);transform-origin:0 0;border:0;background:#fff}
 .statusbar{padding:4px 16px;font-size:11px;color:var(--muted);background:var(--bg)}
 </style>
 </head>
@@ -47,6 +49,7 @@ html,body{margin:0;height:100%;font:13px/1.5 system-ui,-apple-system,"Segoe UI",
   <span class="aid" id="aidLabel"></span>
   <span style="font-size:11.5px;color:var(--muted)">3 个方案同时开演光标与测试，满意哪一个点「✅ 采用此方案」立即设为正式版本</span>
   <span style="flex:1"></span>
+  <button id="bZoom" title="切换缩放比例看完整桌面宽屏或 1:1 真实像素">🔍 桌面缩放: 72%</button>
   <button id="bOpenMain">打开正式预览 ↗</button>
   <button id="bReloadAll">全部刷新</button>
 </div>
@@ -62,7 +65,7 @@ html,body{margin:0;height:100%;font:13px/1.5 system-ui,-apple-system,"Segoe UI",
   <div class="hint"><label><span class="dot" style="background:#059669"></span>方案 3 · 效率交互</label><input data-bh="2" value="强化信息层级、排版密度与交互细节体验，让操作路径更短更顺手"></div>
 </div>
 <div class="statusbar" id="statusBar">准备就绪。提示：规划请求按顺序发送避免挤占推理资源，页面光标与测试并行执行。</div>
-<div class="board" id="board"></div>
+<div class="board zoom-fit" id="board"></div>
 <script src="studio_lab.js"></script>
 </body>
 </html>

@@ -28,6 +28,7 @@ jobs:
       - name: Unit & server tests
         run: |
           python tests/test_suite.py --no-browser
+          python tests/test_v0394_studio.py
           python tests/test_v0393_ux.py
           python tests/test_v031.py --no-browser
           python tests/test_v032_flywheel.py --no-browser

@@ -68,7 +68,18 @@
   }
 
   try {
-    var fn = new Function('return (async function(){\n' + String(cfg.js || '') + '\n}).apply(window);');
+    var rawJs = String(cfg.js || '');
+    var fn;
+    try {
+      fn = new Function('return (async function(){\n' + rawJs + '\n}).apply(window);');
+    } catch (synErr) {
+      var isSyn = synErr && (synErr.name === 'SyntaxError' || /SyntaxError|Unexpected token/i.test(String(synErr)));
+      var m = isSyn && rawJs.match(/^\s*return\s*\(\s*([\s\S]+?)\s*\)\s*;?\s*$/);
+      if (!m || !m[1]) throw synErr;
+      var inner = m[1];
+      var body = /\breturn\b/.test(inner) ? inner : (inner + '\nreturn true;');
+      fn = new Function('return (async function(){\n' + body + '\n}).apply(window);');
+    }
     Promise.resolve(fn()).then(function (v) {
       var s = null;
       if (typeof v !== 'undefined') {

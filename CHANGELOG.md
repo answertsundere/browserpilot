@@ -2,6 +2,13 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.39.4 — Web Studio Comparison Board, Embed Dock & Eval Wrapper Fixes
+
+- **Embedded Studio dock collapse (`extension/artifact_studio_page.js`, `extension/studio_lab.js`)**: treat every non-top frame (`!IS_TOP`) as `EMBED` mode and pass `&studio_embed=1` on comparison iframe URLs so branch comparison previews collapse to a tiny corner pill instead of covering the page with full floating docks.
+- **Eval normalization without `node` (`server/studio_planner.py`)**: detect statement-style JS (`return`, `var`, `let`, `const`, control flow, or multi-statement `;`) before wrapping in `return (...)`, eliminating false `Unexpected token 'return' / 'var'` test failures on servers without `node` on PATH.
+- **Defensive executor unwrap (`extension/studio_main_eval.js`, `extension/artifact_studio_page.js`)**: unwrap legacy double-wrapped `return ( ... )` payloads on `SyntaxError` before reporting a test failure.
+- **Desktop zoom-fit toggle (`extension/studio_lab.html`, `extension/studio_lab.js`)**: wrap comparison iframes in `.col-frame-wrap` with default `.zoom-fit` (`scale(0.72)` / `138.89%` viewport) and a `#bZoom` toolbar toggle (`72%` ↔ `100%`) so full desktop dashboards fit side by side without right-edge clipping.
+
 ## v0.39.3 — Toggle-State Perception, Smart Breaker & CSP Guidance, Long-Run Side Panel UX & Context Budget Guard
 
 - **Toggle / active state perception (`extension/page_ops.js`, `server/ext_api.py`)**: `desc()` now exposes `pressed` (`aria-pressed`), `chk` (`aria-checked`), `selected` (`aria-selected`), and `active` (`data-state`/`data-active`/`data-selected`/selected classes, suppressed when explicitly `false`), with a prompt rule instructing the model not to re-click already-enabled toggles.

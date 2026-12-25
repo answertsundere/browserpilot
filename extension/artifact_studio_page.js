@@ -18,7 +18,7 @@
 
   const IS_TOP = window === window.top;
   const BRANCH = String(u.searchParams.get("branch") || "main");
-  const EMBED = isSrcdocHost || u.searchParams.get("studio_embed") === "1" || (!IS_TOP && !u.searchParams.get("branch"));
+  const EMBED = isSrcdocHost || u.searchParams.get("studio_embed") === "1" || !IS_TOP;
   const SRCDOC_EMBED = isSrcdocHost || location.protocol === "about:";
   const HANDOFF_KEY = "yhStudioHandoff:" + AID + ":" + BRANCH;
   const ROLE_COLORS = ["#2563eb", "#e11d48", "#059669", "#9333ea", "#ea580c"];
@@ -295,7 +295,18 @@
   function runMainLocal(jsBody) {
     return new Promise((resolve) => {
       try {
-        const fn = new Function("return (async function(){\n" + String(jsBody || "") + "\n}).apply(window);");
+        const raw = String(jsBody || "");
+        let fn = null;
+        try {
+          fn = new Function("return (async function(){\n" + raw + "\n}).apply(window);");
+        } catch (synErr) {
+          const isSyn = synErr && (synErr.name === "SyntaxError" || /SyntaxError|Unexpected token/i.test(String(synErr)));
+          const m = isSyn && raw.match(/^\s*return\s*\(\s*([\s\S]+?)\s*\)\s*;?\s*$/);
+          if (!m || !m[1]) throw synErr;
+          const inner = m[1];
+          const body = /\breturn\b/.test(inner) ? inner : (inner + "\nreturn true;");
+          fn = new Function("return (async function(){\n" + body + "\n}).apply(window);");
+        }
         Promise.resolve(fn()).then((v) => {
           let s = null;
           if (typeof v !== "undefined") {
