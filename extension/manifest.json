@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ReplayPilot",
-  "version": "0.39.1",
+  "version": "0.39.3",
   "description": "Open-source local-first AI browser copilot: 0-Token Trace-to-Skill 2.0 with self-healing, Event Sentinel monitors, read-only API Sense replay, Web Studio live HTML/chart editor, stuck-send guard, streaming thinking, dual-theme UI, 3-tier safety guardrails and Artifacts Studio.",
   "minimum_chrome_version": "116",
   "permissions": [

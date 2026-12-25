@@ -1072,14 +1072,11 @@ async function _execScript(spec, timeoutMs, code, noBadMark) {
       try {
         let curStatus = "";
         try { curStatus = String(((await chrome.tabs.get(tid)) || {}).status || ""); } catch (_) {}
-        if (curStatus !== "loading") {
-          if (_tabToStrikes[tid]) delete _tabToStrikes[tid];
-          _markTabBad(tid, 12000);   // 非加载状态主线程卡死：单次 4.5s 注入超时立即熔断 12s
-        } else {
-          const prev = _tabToStrikes[tid];
-          if (prev && Date.now() - prev < 20000) { delete _tabToStrikes[tid]; _markTabBad(tid, 12000); }
-          else _tabToStrikes[tid] = Date.now();   // loading 状态需 20s 内连续 2 次注入超时才熔断
-        }
+        // v0.39.3：统一温和熔断策略——15s 内连续 2 次非 eval 注入超时才短熔断 6s，避免画布/WebRTC 等重页偶发抖动被反复拉黑 12s
+        const prev = _tabToStrikes[tid];
+        const strikeWin = (curStatus === "loading") ? 20000 : 15000;
+        if (prev && Date.now() - prev < strikeWin) { delete _tabToStrikes[tid]; _markTabBad(tid, 6000); }
+        else _tabToStrikes[tid] = Date.now();
       } catch (_) {}
     }
     const err = new Error(String(c).indexOf("inject_timeout") >= 0 || String(c) === codeStr ? codeStr : ((e && e.message) || String(e)));
@@ -1431,18 +1428,24 @@ async function pageEval(code) {
     }
     let r = await Promise.race([
       fn(),
-      new Promise(function (_, rej) { setTimeout(function () { rej(new Error("eval_async_timeout")); }, 12000); })
+      new Promise(function (_, rej) { setTimeout(function () { rej(new Error("eval_async_timeout")); }, 30000); })
     ]);
     if (r && (typeof r === "object" || typeof r === "function") && typeof r.then === "function") {
       r = await Promise.race([
         r,
-        new Promise(function (_, rej) { setTimeout(function () { rej(new Error("eval_async_timeout")); }, 12000); })
+        new Promise(function (_, rej) { setTimeout(function () { rej(new Error("eval_async_timeout")); }, 30000); })
       ]);
     }
     let out;
     try { const s = JSON.stringify(r === undefined ? null : r); out = s === undefined ? String(r) : JSON.parse(s); } catch (_) { out = String(r); }
     return { ok: true, result: out };
-  } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  } catch (e) {
+    const _em = String((e && e.message) || e || "");
+    if (/TrustedScript|Trusted Types|unsafe-eval|Content Security Policy|Evaluating a string as JavaScript/i.test(_em)) {
+      return { ok: false, error: "eval_csp_blocked", csp_blocked: true, message: "该页面启用了 Trusted Types / CSP 策略，禁止动态执行 JS 字符串。请改用 browser_extract / browser_snapshot / browser_click 等结构化工具，不要重复尝试 browser_eval。" };
+    }
+    return { ok: false, error: _em };
+  }
 }
 
 // ---- 0.8.0 声明式页面规格（page_specs/*.json，扩展源读取）：按 urlPattern 匹配当前 URL，返回给页面面板/侧栏
@@ -2580,7 +2583,7 @@ async function _browserOp(op, a) {
       await assertWebTab(tabId);
       await followTab(tabId, "读取页面数据");
       await pageFx(tabId, "start", { label: "正在读取页面数据", thinking: true });
-      const r = await _act(inject(tabId, "MAIN", pageEval, [String(a.js || a.code || "")]));
+      const r = await _act(inject(tabId, "MAIN", pageEval, [String(a.js || a.code || "")], { timeoutMs: 33000, noBadMark: true }));
       await pageFx(tabId, r && r.ok ? "done" : "error", { label: r && r.ok ? "页面数据已读取" : "读取未完成" });
       return r;
     }
@@ -3213,6 +3216,7 @@ async function runJob(job) {
     if (_isBatchJob) return Math.min(44000, Math.max(18000, _nSteps * 5000));
     if (_opB === "open") return Math.min(23000, Math.max(15000, (Number(_req.timeout_ms) || 12000) + 5000));
     if (_opB === "wait") { const _wIn = Math.min(15000, Math.max(0, Number(_req.ms || _req.timeout_ms || 2000) || 2000)); return Math.max(12000, _wIn + 6000); }
+    if (_opB === "eval") return 36000;
     if (_opB === "im_list") return 38000;
     if (_opB === "im_send") return 28000;   // v0.36.0：im_list 虚拟列表最多 80 页滚动 + 稳定等待，服务端 invoke 等待 35s
     if (_opB.indexOf("im_") === 0) return 20000;

@@ -549,13 +549,37 @@
 
   // ------------------------------------------------------------------ 渲染 & 可折叠执行组
   function el(html) { const d = document.createElement("div"); d.innerHTML = html.trim(); return d.firstChild; }
-  function scrollBottom() { msgs.scrollTop = msgs.scrollHeight; }
+  let userPinnedUp = false;
+  let _scrollJumpBtn = null;
+  function isNearBottom() { return (msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight) <= 90; }
+  function _ensureScrollJumpBtn() {
+    if (_scrollJumpBtn && _scrollJumpBtn.isConnected) return _scrollJumpBtn;
+    const host = msgs.parentElement || document.body;
+    _scrollJumpBtn = el(`<button type="button" id="btn-scroll-bottom" class="scroll-jump-btn" hidden>↓ 最新进度</button>`);
+    _scrollJumpBtn.addEventListener("click", () => { userPinnedUp = false; scrollBottom(true); });
+    if (getComputedStyle(host).position === "static") host.style.position = "relative";
+    host.appendChild(_scrollJumpBtn);
+    return _scrollJumpBtn;
+  }
+  msgs.addEventListener("scroll", () => {
+    userPinnedUp = !isNearBottom();
+    if (!userPinnedUp && _scrollJumpBtn) _scrollJumpBtn.hidden = true;
+  }, { passive: true });
+  function scrollBottom(force) {
+    if (force || !userPinnedUp) {
+      msgs.scrollTop = msgs.scrollHeight;
+      if (force) userPinnedUp = false;
+      if (_scrollJumpBtn) _scrollJumpBtn.hidden = true;
+    } else if (busy) {
+      _ensureScrollJumpBtn().hidden = false;
+    }
+  }
   function addMsg(role, text) {
     const m = el(`<div class="msg ${role}"><div class="bub"></div></div>`);
     const b = m.querySelector(".bub");
     if (role === "user" || role === "sys" || role === "err") b.textContent = text;
     else { b.classList.add("md"); b.innerHTML = md(text); }
-    msgs.appendChild(m); scrollBottom(); return m;
+    msgs.appendChild(m); scrollBottom(role === "user"); return m;
   }
   function aiShell() {
     const m = el(`<div class="msg ai">
@@ -578,7 +602,7 @@
       execHd.setAttribute("aria-expanded", col ? "false" : "true");
     });
     msgs.appendChild(m); scrollBottom();
-    return {
+    const shObj = {
       root: m,
       execGroup,
       execHd,
@@ -590,8 +614,17 @@
       items: {},
       t0: Date.now(),
       stepStates: {},
-      hasFail: false
+      hasFail: false,
+      timer: null
     };
+    shObj.timer = setInterval(() => {
+      if (!shObj.execGroup || !shObj.execGroup.isConnected || !shObj.execGroup.classList.contains("running")) { clearInterval(shObj.timer); shObj.timer = null; return; }
+      const s = Math.floor((Date.now() - shObj.t0) / 1000);
+      const mm = Math.floor(s / 60), ss = String(s % 60).padStart(2, "0");
+      const cnt = Object.keys(shObj.items).length;
+      shObj.execMeta.textContent = (cnt ? ("第 " + cnt + " 步 · ") : "") + (mm ? (mm + ":" + ss) : (s + "s"));
+    }, 1000);
+    return shObj;
   }
   function ensureExecVisible(sh) {
     if (sh.execGroup.hidden) sh.execGroup.hidden = false;
@@ -1443,6 +1476,26 @@
     p.querySelector(".lbl").textContent = label; p.querySelector(".lbl").title = label;
     p.querySelector(".ms").textContent = ms ? (ms >= 1000 ? (ms / 1000).toFixed(1) + "s" : ms + "ms") : "";
     if (st === "fail" || st === "denied" || st === "blocked") sh.hasFail = true;
+    // v0.39.3：长任务步骤自动折叠（只展开最近 10 个已完成步骤，保留运行中/卡片元素，避免几百步 DOM 臃肿卡顿）
+    try {
+      const allRows = Array.from(sh.procs.querySelectorAll(":scope > .proc"));
+      const doneRows = allRows.filter((r) => r.dataset.status && r.dataset.status !== "running");
+      if (doneRows.length > 12) {
+        const foldN = doneRows.length - 10;
+        for (let fi = 0; fi < doneRows.length; fi++) doneRows[fi].classList.toggle("proc-folded", fi < foldN);
+        let fb = sh.procs.querySelector(":scope > .proc-fold-btn");
+        if (!fb) {
+          fb = el(`<button type="button" class="proc-fold-btn"></button>`);
+          fb.addEventListener("click", () => {
+            const on = sh.procs.classList.toggle("show-all-procs");
+            fb.textContent = on ? "收起早期步骤" : ("已折叠 " + (fb.dataset.n || 0) + " 个早期步骤 · 点击展开全部");
+          });
+          sh.procs.insertBefore(fb, sh.procs.firstChild);
+        }
+        fb.dataset.n = String(foldN);
+        if (!sh.procs.classList.contains("show-all-procs")) fb.textContent = "已折叠 " + foldN + " 个早期步骤 · 点击展开全部";
+      }
+    } catch (_) {}
     sh.execTitle.textContent = label || "正在执行…";
     updateExecSummary(sh);
     scrollBottom();
@@ -2044,7 +2097,7 @@
         agentState("idle", "未完成");
       }
     } finally {
-      busy = false; curCtrl = null; hideAiTabChip(); if (_fxSessionOn) syncPageFx(false, "idle", turnUnfinishedReason ? "任务未完成" : "任务完成", turnUnfinishedReason ? { error: true } : undefined); if (pendingConfirm || ghostShown) { pendingConfirm = null; ghost("hide", null, { dismiss: true }); } updateSend(); input.focus();
+      if (sh && sh.timer) { clearInterval(sh.timer); sh.timer = null; } busy = false; curCtrl = null; hideAiTabChip(); if (_fxSessionOn) syncPageFx(false, "idle", turnUnfinishedReason ? "任务未完成" : "任务完成", turnUnfinishedReason ? { error: true } : undefined); if (pendingConfirm || ghostShown) { pendingConfirm = null; ghost("hide", null, { dismiss: true }); } updateSend(); input.focus();
       // busy 变为 false 后必须重算 ledgerResume.hidden，否则 handoff/error 期间调用 renderLedger 时 busy 仍为 true
       renderLedger();
       sessSave();

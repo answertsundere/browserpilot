@@ -31,7 +31,7 @@ if HERE not in sys.path:
 import artifact_studio  # noqa: E402
 import hub_studio  # noqa: E402  # noqa: E402
 
-VERSION = "0.39.1"
+VERSION = "0.39.3"
 CFG_FILE = os.environ.get("BP_CONFIG_FILE") or os.path.join(HERE, "browserpilot_config.json")
 CFG = {
     "profile": os.environ.get("AGENT_PROFILE", "open").strip().lower() or "open",
@@ -44,9 +44,10 @@ CFG = {
     "dash": "http://127.0.0.1:18765",
     "job_timeout": 150,
     "max_steps": 0,
-    "max_turn_sec": 600,
-    "stall_limit": 4,
-    "repeat_limit": 3,
+    "max_turn_sec": 86400,
+    "stall_limit": 30,
+    "repeat_limit": 0,
+    "max_ctx_chars": 160000,
     "num_ctx": 0,
     "temperature": 0.25,
     "think": True,
@@ -118,6 +119,7 @@ Core workflow & rules:
 10. Never fabricate URLs, prices, metrics, or unseen content. Respect active safety guardrails (`readonly` / `confirm` modes and domain locks). Never echo or log passwords, tokens, or sensitive credentials.
 11. Reply concisely in the same language as the user (Chinese or English) with clear Markdown tables when summarizing extracted data.
 12. Hard risk & anti-ban discipline: Never blast rapid consecutive clicks or `browser_do` chains on sensitive sites; prefer `browser_extract` or `browser_api` passive pagination over repeated UI clicking. If any tool returns `error="cooldown_active"` or `needs_human` equal to `"hard_risk"`/`"cooldown"`, or `browser_snapshot` reports `capabilities.risk_level="hard"` (e.g. account/IP restriction banner like "限制访问", NOT an ordinary slider CAPTCHA), STOP all click/type/key/eval/api replay immediately — do NOT try to close the warning and keep clicking, change selectors, or bypass. Explain clearly that the account/IP triggered hard platform risk control and a protective cooldown lock is active, and only the user can release it manually from the side-panel cooldown card. Ordinary slider CAPTCHA still follows the normal handoff flow.
+12b. Toggle-state check: before clicking any toggle/switch button (e.g. Deep Thinking / Web Search), check `pressed`/`chk`/`selected`/`active` in `browser_snapshot` — if already `true`, do NOT click it again or you will turn it OFF.
 13. Speed & anti-stall discipline: browser_open, browser_click, browser_type and browser_key already include internal page settling and post-action change verification — do NOT call browser_wait after routine navigation or clicks merely to be safe. Only call browser_wait with a concrete condition (url_contains, selector or text) when waiting for async content, and know that passing ms alone runs smart-wait which returns as soon as the network is quiet (pass network_idle=false only when a fixed sleep is truly needed). Chain clearly predictable steps (for example type keyword then key Enter, or open then extract, or scroll then extract) into one browser_do call of up to 6 to 8 sub-steps instead of many separate model round-trips, passing tab_id inside each sub-step args. Reuse existing tabs via browser_open with tab_id instead of opening a new tab for every site. If a snapshot shows a dialog or search box but no real slider or CAPTCHA widget (check capabilities.verification_overlay), close it with Escape or its close button and continue. If any tool times out, never immediately repeat the exact same timed-out click or type blindly: check browser_tabs or take a lightweight browser_snapshot on that tab_id first to learn its real state."""
 
 class _Jobs:
@@ -1330,6 +1332,73 @@ def _conv_prune_step(conv, messages, keep=8, batch=8):
     for i in img_idx[:-1] if len(img_idx) > 1 else []:
         txt_parts = [str(p.get("text") or "") for p in messages[i]["content"] if isinstance(p, dict) and p.get("type") == "text"]
         messages[i]["content"] = (txt_parts[0] + " " if txt_parts else "") + "[早期截图已省略]"
+    _enforce_ctx_budget(conv, messages, budget_chars=int(CFG.get("max_ctx_chars") or 160000), keep_tail=20)
+
+
+def _msg_chars(m):
+    if not isinstance(m, dict):
+        return 0
+    n = 0
+    c = m.get("content")
+    if isinstance(c, str):
+        n += len(c)
+    elif isinstance(c, list):
+        for p in c:
+            if isinstance(p, dict):
+                n += 1200 if p.get("type") == "image_url" else len(str(p.get("text") or ""))
+    tcs = m.get("tool_calls")
+    if isinstance(tcs, list):
+        try:
+            n += len(json.dumps(tcs, ensure_ascii=False))
+        except Exception:
+            n += len(str(tcs))
+    return n
+
+
+def _enforce_ctx_budget(conv, messages, budget_chars=160000, keep_tail=20):
+    """0.39.3: cap total context chars for long runs while keeping system, original goal, [早期数据保留] digest, and intact tool_calls/tool pairs."""
+    if budget_chars <= 0 or len(messages) <= keep_tail + 4:
+        return
+    if sum(_msg_chars(m) for m in messages) <= budget_chars:
+        return
+    start_drop = 1
+    if len(messages) > 2 and messages[1].get("role") == "user" and not str(messages[1].get("content") or "").startswith("[长任务早期历史已归档"):
+        start_drop = 2
+    existing_digest = ""
+    digest_at = -1
+    if start_drop < len(messages) and messages[start_drop].get("role") == "user" and str(messages[start_drop].get("content") or "").startswith("[长任务早期历史已归档"):
+        existing_digest = str(messages[start_drop].get("content") or "")
+        digest_at = start_drop
+        start_drop += 1
+    tail_keep = max(6, int(keep_tail))
+    cut_end = max(start_drop, len(messages) - tail_keep)
+    while cut_end < len(messages) and messages[cut_end].get("role") == "tool":
+        cut_end += 1
+    if cut_end <= start_drop:
+        return
+    dropped = messages[start_drop:cut_end]
+    kept_notes = [str(m.get("content") or "")[:320].replace("\n", " ") for m in dropped if m.get("role") == "tool" and "[早期数据保留]" in str(m.get("content") or "")]
+    prev_n = 0; prev_body = ""
+    if existing_digest:
+        mm = re.search(r"共压缩\s*(\d+)\s*条消息", existing_digest)
+        if mm: prev_n = int(mm.group(1))
+        if "\n" in existing_digest: prev_body = existing_digest.split("\n", 1)[1].strip()
+    total_n = prev_n + len(dropped)
+    merged_body = "\n".join(([prev_body] if prev_body else []) + kept_notes)[-3800:]
+    digest_msg = {"role": "user", "content": "[长任务早期历史已归档：共压缩 %d 条消息]%s" % (total_n, ("\n" + merged_body) if merged_body else "")}
+    if digest_at >= 0:
+        messages[digest_at] = digest_msg
+        del messages[start_drop:cut_end]
+    else:
+        messages[start_drop:cut_end] = [digest_msg]
+    if sum(_msg_chars(m) for m in messages) > budget_chars:
+        for i in range(start_drop, max(start_drop, len(messages) - 6)):
+            if messages[i].get("role") == "tool" and len(str(messages[i].get("content") or "")) > 2000:
+                messages[i]["content"] = _compact_tool_result(messages[i])
+                if sum(_msg_chars(m) for m in messages) <= budget_chars:
+                    break
+    if isinstance(conv, dict):
+        conv["_pruned_tool_prefix"] = 0
 
 
 def _conv_prune_tool_results(messages, keep=8):
@@ -2911,6 +2980,8 @@ def _run_relay(client_id, job, emit, label, conv_key="", stop_check=None):
         cap = max(22, min(50, (len(req.get("steps") or []) or 1) * 6 + 4))
     elif op0 in ("wait", "open"):
         cap = 28
+    elif op0 == "eval":
+        cap = 40
     else:
         cap = 22
     eff_to = cap
@@ -3414,7 +3485,20 @@ def run_chat(client_id, user_text, context, conversation_id, emit, reset=False, 
             _conv_prune_step(conv, msgs, keep=8, batch=8)
         use_tools = tools_for_mode if (max_steps_cfg <= 0 or step < max_steps_cfg) else False
         try:
-            r = _ollama_chat(msgs, tools=use_tools)
+            _r_chat = None; _r_err = None
+            for _r_try in range(3):
+                try:
+                    _r_chat = _ollama_chat(msgs, tools=use_tools); _r_err = None; break
+                except Exception as _exc:
+                    _r_err = _exc
+                    if _r_try < 2 and _STOP_TS.get(cid_key, 0) < started and not getattr(emit, "dead", False):
+                        emit("step", {"tool": "guard", "label": "Model transient error, retrying (%d/3)" % (_r_try + 1), "status": "ok", "seq": len(steps), "ms": 0})
+                        time.sleep(2.0)
+                    else:
+                        break
+            if _r_err is not None:
+                raise _r_err
+            r = _r_chat
         except Exception as exc:
             emit("error", {"message": "模型调用失败：%s" % exc})
             return "模型调用失败：%s" % exc, msgs, steps
@@ -3817,7 +3901,8 @@ def run_chat(client_id, user_text, context, conversation_id, emit, reset=False, 
             if name == "create_artifact" and ok and isinstance(result, dict):
                 emit("artifact", result)
                 tool_message_result = {k: v for k, v in result.items() if k not in ("svg", "preview_html")}
-            _args_key = json.dumps(safe_args, sort_keys=True, ensure_ascii=False, default=str)[:300] if isinstance(safe_args, dict) else str(safe_args)[:300]   # v0.38.0：失败计数按（工具, 参数）而非仅工具名
+            _args_for_key = {k: v for k, v in safe_args.items() if k != "trace_dom"} if isinstance(safe_args, dict) else safe_args
+            _args_key = json.dumps(_args_for_key, sort_keys=True, ensure_ascii=False, default=str)[:300] if isinstance(_args_for_key, dict) else str(_args_for_key)[:300]   # v0.38.0：失败计数按（工具, 参数）而非仅工具名
             # v0.38.1：按工具族折叠同类失败（淘宝列表 eval(ok)/do(fail) 交替时，args 里的 wait ms / 子步顺序会变，但失败的是同一个 eval 片段）——
             # 把 (name, args) 签名里的易变字段抹掉（ms/timeout_ms/net_idle_ms/max_chars/limit/wait/network_idle/text/url_contains/selector 轮转等），再按族计数
             def _fam_key(nm, ar):
@@ -3825,7 +3910,7 @@ def run_chat(client_id, user_text, context, conversation_id, emit, reset=False, 
                     a = json.loads(ar) if isinstance(ar, str) else (ar or {})
                     if isinstance(a, dict):
                         a = json.loads(json.dumps(a, default=str))
-                        for k in ("ms", "timeout_ms", "net_idle_ms", "max_chars", "limit", "wait", "network_idle", "text", "url_contains", "selector", "tab_id"):
+                        for k in ("ms", "timeout_ms", "net_idle_ms", "max_chars", "limit", "wait", "network_idle", "text", "url_contains", "selector", "tab_id", "trace_dom"):
                             a.pop(k, None)
                         if isinstance(a.get("steps"), list):
                             a["steps"] = [_x.get("op") if isinstance(_x, dict) else str(_x) for _x in a["steps"]]
@@ -3922,15 +4007,11 @@ def run_chat(client_id, user_text, context, conversation_id, emit, reset=False, 
                 if not cyc_reason and no_prog_streak >= 8:
                     cyc_reason = "连续 %d 步未产生有效进展" % int(no_prog_streak)
                 if cyc_reason:
-                    _tm = {"role": "tool", "name": name, "content": _tool_text(tool_message_result), "tool_name": name}
-                    if tc_id:
-                        _tm["tool_call_id"] = tc_id
-                    msgs.append(_tm)
-                    _fill_pending_tool_replies(msgs, calls, tc_idx)
-                    stall_reason = cyc_reason
-                    answer = _graceful_stop_summary(msgs, steps, stall_reason)
-                    msgs.append({"role": "assistant", "content": answer})
-                    break
+                    tool_message_result = dict(tool_message_result) if isinstance(tool_message_result, dict) else {"result": tool_message_result}
+                    tool_message_result["_loop_guard_hint"] = ("Loop/stall hint: %s. Change parameters/page/strategy or finish if all data is collected." % cyc_reason)
+                    no_prog_streak = 0
+                    recent_sigs.clear()
+                    rep_counts.pop(_rep_key, None)
             if isinstance(result, dict) and result.get("login_required") and not result.get("punished"):
                 if CFG.get("allow_login_auto", True) and safety_mode != "readonly" and not conv.get("_login_auto_tried") and name != "browser_login":
                     conv["_login_auto_tried"] = True

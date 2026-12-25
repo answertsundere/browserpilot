@@ -764,6 +764,20 @@
       const exp = el.getAttribute("aria-expanded"); if (exp === "true" || exp === "false") d.exp = exp;
       const ty2 = (el.getAttribute("type") || "").toLowerCase();
       if (d.tag === "input" && (ty2 === "checkbox" || ty2 === "radio")) d.chk = !!el.checked;
+      // v0.39.3：识别现代网页开关/选中状态（aria-pressed / aria-checked / aria-selected / data-state / 选中类名），避免 AI 误把已开启的开关（如「深度思考」）点关
+      try {
+        const pressed = el.getAttribute("aria-pressed"); if (pressed === "true" || pressed === "false") d.pressed = (pressed === "true");
+        const aChk = el.getAttribute("aria-checked"); if (aChk === "true" || aChk === "false") d.chk = (aChk === "true");
+        const aSel = el.getAttribute("aria-selected"); if (aSel === "true" || aSel === "false") d.selected = (aSel === "true");
+        const dState = String(el.getAttribute("data-state") || "").toLowerCase();
+        const isToggleLike = (d.tag === "button" || /^(switch|tab|option|checkbox|radio|menuitemcheckbox|menuitemradio)$/i.test(role || "") || !!dState || el.hasAttribute("data-active") || el.hasAttribute("data-selected"));
+        if (isToggleLike && d.pressed !== false && d.chk !== false && d.selected !== false) {
+          const cls = (typeof el.className === "string" ? el.className : (el.getAttribute("class") || ""));
+          if (/^(on|checked|active|selected)$/.test(dState) || el.getAttribute("data-active") === "true" || el.getAttribute("data-selected") === "true" || /(?:^|[\s_-])(?:active|selected|checked)(?:$|[\s_-])|(?:--selected|--active|--checked)\b/i.test(cls)) {
+            d.active = true;
+          }
+        }
+      } catch (_) {}
       return d;
     }
     function _isUncovered(el) {

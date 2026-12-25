@@ -2,6 +2,14 @@
 
 All notable changes to BrowserPilot are documented here.
 
+## v0.39.3 — Toggle-State Perception, Smart Breaker & CSP Guidance, Long-Run Side Panel UX & Context Budget Guard
+
+- **Toggle / active state perception (`extension/page_ops.js`, `server/ext_api.py`)**: `desc()` now exposes `pressed` (`aria-pressed`), `chk` (`aria-checked`), `selected` (`aria-selected`), and `active` (`data-state`/`data-active`/`data-selected`/selected classes, suppressed when explicitly `false`), with a prompt rule instructing the model not to re-click already-enabled toggles.
+- **Smart dead-tab breaker & CSP guidance (`extension/sw.js`)**: `pageEval` catches Trusted Types / CSP blocks with structured `eval_csp_blocked` guidance; `browser_eval` runs with `noBadMark: true` so slow scripts never blacklist the whole tab; non-loading injection timeouts use a gentler 2-strike / 15s → 6s breaker.
+- **Long-run side panel UX (`extension/sidepanel.js`, `extension/sidepanel.css`)**: smart sticky auto-scroll with a floating `#btn-scroll-bottom` ("↓ 最新进度") button, live 1s elapsed step timer (cleaned up on turn end), and automatic `.proc` folding keeping the latest 10 completed steps visible.
+- **24h / 300+ step context budget guard (`server/ext_api.py`)**: adds `max_ctx_chars` (default `160000`) and `_enforce_ctx_budget()` archiving intermediate history into a compact digest while keeping system instructions, original goal, preserved data snippets, and intact `assistant(tool_calls)` / `tool` pairs.
+- **Long-run resilience (from v0.39.2)**: `max_turn_sec=86400` (24h), `stall_limit=30`, `repeat_limit=0`, soft-hint retry/loop guards (excluding auto-injected `trace_dom` from `fail_streak` keys), `browser_eval` 30s/33s/36s/40s timeouts, and automatic LLM transient retry (×2, 2s backoff).
+
 ## v0.39.1 — Web Studio, Stuck-Send Guard, Cycle-Breaker `step_id` Fix & Reliability Hardening
 
 - **Dead-loop cycle-breaker fix (`server/ext_api.py`)**: added `step_id` and `task_id` to `_FP_DROP_KEYS` so unique per-step ledger IDs no longer randomize result fingerprints and silently disable `stall_limit` / multi-step cycle detection (regression-verified: 3 identical unchanged clicks trip `stall_limit=3` immediately).
