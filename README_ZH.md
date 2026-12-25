@@ -55,10 +55,13 @@
     <td align="center"><b>真实侧边栏接管</b>：直接跑在你已登录的 Chrome 里</td>
     <td align="center"><b>事件哨兵</b>：后台 7×24 巡检，不抢前台焦点</td>
   </tr>
+</table>
+
+<table>
   <tr>
-    <td><img src="docs/screenshots/02-claude-light.png" alt="暖色浅色主题侧栏" width="100%"></td>
-    <td><img src="docs/screenshots/03-apple-dark.png" alt="深色科技主题侧栏" width="100%"></td>
-    <td><img src="docs/screenshots/06-workflow-record.png" alt="演示录制生成带变量工作流" width="100%"></td>
+    <td width="33.33%" align="center"><img src="docs/screenshots/02-claude-light.png" alt="暖色浅色主题侧栏" height="420"></td>
+    <td width="33.33%" align="center"><img src="docs/screenshots/03-apple-dark.png" alt="深色科技主题侧栏" height="420"></td>
+    <td width="33.33%" align="center"><img src="docs/screenshots/06-workflow-record.png" alt="演示录制生成带变量工作流" height="420"></td>
   </tr>
   <tr>
     <td align="center"><b>暖色浅色主题</b>：底部三档安全护栏随时切</td>
@@ -69,8 +72,8 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/05-safety-confirm.png" alt="敏感操作人工确认门" width="100%"></td>
-    <td width="50%"><img src="docs/screenshots/13-hard-risk-cooldown-card.png" alt="硬风控冷却锁卡片" width="100%"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/05-safety-confirm.png" alt="敏感操作人工确认门" height="440"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/13-hard-risk-cooldown-card.png" alt="硬风控冷却锁卡片" height="440"></td>
   </tr>
   <tr>
     <td align="center"><b>人工确认门</b>：提交、付款等敏感动作先停下来问你</td>
@@ -86,7 +89,7 @@
 
 ### 方式 A：Windows 免装 Python 一键包（推荐给运营和非开发同学）
 
-1. 打开 [**最新版本发布页（Latest）**](https://github.com/answertsundere/replaypilot/releases/latest)（认准绿色 **Latest** 标签，当前为 `v0.37.6`），下载其中的 **`browserpilot-full-<版本号>.zip`**（例如 `browserpilot-full-0.37.6.zip`），解压到普通目录（比如 `D:\replaypilot`）。
+1. 打开 [**最新版本发布页（Latest）**](https://github.com/answertsundere/replaypilot/releases/latest)（认准绿色 **Latest** 标签，当前为 `v0.39.5`），下载其中的 **`browserpilot-full-<版本号>.zip`**（例如 `browserpilot-full-0.39.5.zip`），解压到普通目录（比如 `D:\replaypilot`）。
 2. 双击 **`start.bat`**：它会启动内置的 `browserpilot-server-windows-x64.exe`（监听 `http://127.0.0.1:18765`）并自动打开本地管理后台 Hub。
 3. 打开 Chrome：
    - 地址栏输入 `chrome://extensions`，打开右上角 **开发者模式**。
@@ -209,6 +212,7 @@ python server/standalone.py --ai-url http://127.0.0.1:11434 --protocol ollama --
 ### 📊 有依据的操作与交付物
 - **前后页面指纹探针**（URL、标题、表单值、DOM 签名）+ 顶层弹窗分析：提交、支付、删除等**非幂等点击绝不盲目重试**；失败自动截图与遮挡目标提示。
 - **真实交付文件**：HTML 分析报告、`.xlsx` 表格（内置纯标准库 OOXML 生成器兜底；装有 `openpyxl` 或运行打包版 `.exe` 时自动输出带表头样式与冻结窗格的精排表格）、SVG 折线图（直线段连接），以及本地 Hub 集中管理。
+- **网页工作室 Web Studio（v0.39.x）**：生成的网页/报表支持原地实时预览与三栏并排试改（默认 72% 桌面缩放适配 + 一键切回 100%，内嵌角标自动折叠不挡页面），内置无 `node` 环境可用的自动 DOM/eval 测试，以及 **`max_tokens=16384` + 正文 HTML 自动兜底转卡片**，杜绝半截代码甩到侧栏。
 - **三档安全模式**：`readonly`（只读）、`confirm`（敏感步骤人工确认）、`auto`（护栏内自主执行），侧边栏一键切换，也可一键 **停止** 当前所有操作。
 
 ---

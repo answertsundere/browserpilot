@@ -55,10 +55,13 @@ Most browser agents look impressive in a demo and get throttled, banned, or stuc
     <td align="center"><b>Live side panel</b> — works inside your real, logged-in Chrome</td>
     <td align="center"><b>Event Sentinel</b> — 7×24 monitors without stealing focus</td>
   </tr>
+</table>
+
+<table>
   <tr>
-    <td><img src="docs/screenshots/02-claude-light.png" alt="Warm-light side panel theme" width="100%"></td>
-    <td><img src="docs/screenshots/03-apple-dark.png" alt="Dark side panel theme" width="100%"></td>
-    <td><img src="docs/screenshots/06-workflow-record.png" alt="Record a run into a parameterized workflow" width="100%"></td>
+    <td width="33.33%" align="center"><img src="docs/screenshots/02-claude-light.png" alt="Warm-light side panel theme" height="420"></td>
+    <td width="33.33%" align="center"><img src="docs/screenshots/03-apple-dark.png" alt="Dark side panel theme" height="420"></td>
+    <td width="33.33%" align="center"><img src="docs/screenshots/06-workflow-record.png" alt="Record a run into a parameterized workflow" height="420"></td>
   </tr>
   <tr>
     <td align="center"><b>Warm-light theme</b> with 3-tier safety modes</td>
@@ -69,8 +72,8 @@ Most browser agents look impressive in a demo and get throttled, banned, or stuc
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/05-safety-confirm.png" alt="Human confirmation gate before risky clicks" width="100%"></td>
-    <td width="50%"><img src="docs/screenshots/13-hard-risk-cooldown-card.png" alt="Hard-risk cooldown lock card" width="100%"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/05-safety-confirm.png" alt="Human confirmation gate before risky clicks" height="440"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/13-hard-risk-cooldown-card.png" alt="Hard-risk cooldown lock card" height="440"></td>
   </tr>
   <tr>
     <td align="center"><b>Human confirmation gate</b> — risky actions pause and ask before clicking</td>
@@ -86,7 +89,7 @@ You need two pieces: a **tiny local backend** on `127.0.0.1:18765` and the **unp
 
 ### Option A — Windows zero-install bundle (recommended, no Python required)
 
-1. Open the [**Latest release page**](https://github.com/answertsundere/replaypilot/releases/latest) (green **Latest** badge — currently `v0.37.6`) and download **`browserpilot-full-<version>.zip`** (e.g. `browserpilot-full-0.37.6.zip`). Extract it anywhere (e.g. `D:\replaypilot`).
+1. Open the [**Latest release page**](https://github.com/answertsundere/replaypilot/releases/latest) (green **Latest** badge — currently `v0.39.5`) and download **`browserpilot-full-<version>.zip`** (e.g. `browserpilot-full-0.39.5.zip`). Extract it anywhere (e.g. `D:\replaypilot`).
 2. Double-click **`start.bat`**. It starts the bundled `browserpilot-server-windows-x64.exe` on `http://127.0.0.1:18765` and opens the local Hub.
 3. Load the extension in Chrome:
    - Open `chrome://extensions` and enable **Developer mode** (top right).
@@ -207,6 +210,7 @@ When more than one Chrome profile / computer is attached to the same backend, Re
 ### 📊 Grounded actions & deliverables
 - **Before/after page fingerprint probes** (URL, title, form values, DOM signature) + top-layer modal analysis + non-idempotent protection (submit/pay/delete clicks are **never** blindly retried).
 - **`browser_api` / `browser_extract` / `duck_generate` artifacts**: HTML reports, `.xlsx` workbooks (pure-stdlib OOXML writer built in; `openpyxl` used for styled formatting when available — pre-bundled in the Windows `.exe`), SVG charts, and a local **Hub** (`/api/ext/hub`) to inspect traces, skills, sentinels and evolution patterns.
+- **Web Studio (`v0.39.x`)**: live visual preview for generated HTML pages/reports, 3-branch side-by-side comparison board (`studio_lab.html`) with **72% desktop zoom-fit toggle** and collapsed corner embed pills, automated DOM/eval testing without requiring `node` on PATH, plus **automatic raw-HTML-to-artifact rescue** (`max_tokens=16384` + `finish_reason="length"` detection so dumped code never breaks the side panel).
 - **Three safety modes**: `readonly` (no page mutations), `confirm` (confirm gate before risky steps), `auto` (autonomous within guardrails) — switchable in the side panel. One-click **Stop** aborts both model turns and replay.
 
 ---
